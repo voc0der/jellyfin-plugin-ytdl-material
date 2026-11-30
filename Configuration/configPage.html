@@ -31,9 +31,10 @@
                             <input id="txtYtdlUrl" type="url" is="emby-input" placeholder="http://ytdl-material:17442" autocomplete="off" required />
                             <div class="fieldDescription">
                                 ytdl-material as the Jellyfin server reaches it, including any URL base. Clients never
-                                need to reach it: Jellyfin streams from it on their behalf. HTTPS certificates are
-                                verified, except on private and loopback addresses (for example https://192.168.1.20),
-                                where self-signed certificates are accepted.
+                                need to reach it: Jellyfin streams from it on their behalf. By default, the plugin
+                                accepts untrusted HTTPS certificates only on private, loopback or link-local IP addresses
+                                (for example https://192.168.1.20). To allow them for any ytdl-material address,
+                                set <code>JELLYFIN_ALLOW_UNTRUSTED_CERTIFICATES=true</code> on the Jellyfin server.
                             </div>
                         </div>
                         <div class="inputContainer">
