@@ -75,3 +75,13 @@ jobs:
       with:
         sarif_file: sarif-results/${{ matrix.language }}.sarif
         category: '/language:${{ matrix.language }}'
+
+    - name: Fail on any CodeQL finding
+      env:
+        SARIF_FILE: sarif-results/${{ matrix.language }}.sarif
+      run: |
+        findings=$(jq -e '[.runs[].results[]?] | length' "$SARIF_FILE")
+        if (( findings > 0 )); then
+          echo "::error::CodeQL reported $findings finding(s). See the uploaded code scanning results for details."
+          exit 1
+        fi

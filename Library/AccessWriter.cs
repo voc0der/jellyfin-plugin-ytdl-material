@@ -43,10 +43,8 @@ public class AccessWriter
         var changed = 0;
         foreach (var user in _userManager.GetUsers().ToArray())
         {
-            if (await ApplyAsync(user, accounts, owners, filtering).ConfigureAwait(false))
-            {
-                changed++;
-            }
+            var userChanged = await ApplyAsync(user, accounts, owners, filtering).ConfigureAwait(false);
+            changed += userChanged ? 1 : 0;
         }
 
         return changed;

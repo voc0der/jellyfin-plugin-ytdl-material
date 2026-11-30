@@ -13,7 +13,7 @@ public sealed class PluginPaths
     /// </summary>
     /// <param name="applicationPaths">Jellyfin's paths.</param>
     public PluginPaths(IApplicationPaths applicationPaths)
-        : this(Path.Combine(applicationPaths.DataPath, "ytdl-material"))
+        : this(Path.Join(applicationPaths.DataPath, "ytdl-material"))
     {
     }
 
@@ -40,27 +40,27 @@ public sealed class PluginPaths
     /// Item ids derive from ytdl-material file ids, and this folder's path never changes, so
     /// renaming the library in Jellyfin moves nothing and keeps every item and its watch state.
     /// </remarks>
-    public string LibraryFolder => Path.Combine(Root, "library");
+    public string LibraryFolder => Path.Join(Root, "library");
 
     /// <summary>
     /// Gets the hidden file that keeps the library's folder from being empty.
     /// </summary>
-    public string LibraryMarkerFile => Path.Combine(LibraryFolder, ".ytdl-material");
+    public string LibraryMarkerFile => Path.Join(LibraryFolder, ".ytdl-material");
 
     /// <summary>
     /// Gets the folder thumbnails and playlist covers are cached in.
     /// </summary>
-    public string ImagesFolder => Path.Combine(Root, "images");
+    public string ImagesFolder => Path.Join(Root, "images");
 
     /// <summary>
     /// Gets the synchronization state file.
     /// </summary>
-    public string StateFile => Path.Combine(Root, "state.json");
+    public string StateFile => Path.Join(Root, "state.json");
 
     /// <summary>
     /// Gets the file holding the key stream links are signed with.
     /// </summary>
-    public string StreamKeyFile => Path.Combine(Root, "stream.key");
+    public string StreamKeyFile => Path.Join(Root, "stream.key");
 
     /// <summary>
     /// Gets the path a file's thumbnail is cached at. Named by file id, never by title.
@@ -68,7 +68,7 @@ public sealed class PluginPaths
     /// <param name="uid">The file's id.</param>
     /// <param name="extension">The image's extension, with the dot.</param>
     /// <returns>The path.</returns>
-    public string Thumbnail(string uid, string extension) => Path.Combine(ImagesFolder, "files", SafeName(uid) + extension);
+    public string Thumbnail(string uid, string extension) => Path.Join(ImagesFolder, "files", SafeName(uid) + extension);
 
     /// <summary>
     /// Gets the path a playlist's cover is cached at.
@@ -76,7 +76,7 @@ public sealed class PluginPaths
     /// <param name="key">The playlist's key.</param>
     /// <param name="extension">The image's extension, with the dot.</param>
     /// <returns>The path.</returns>
-    public string PlaylistCover(string key, string extension) => Path.Combine(ImagesFolder, "playlists", SafeName(key) + extension);
+    public string PlaylistCover(string key, string extension) => Path.Join(ImagesFolder, "playlists", SafeName(key) + extension);
 
     /// <summary>
     /// Makes an id safe to use as a file name: ids come from ytdl-material, so one must never be

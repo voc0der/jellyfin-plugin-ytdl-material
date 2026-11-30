@@ -147,7 +147,7 @@ public sealed class YtdlCatalogReader
                 .OfType<YtdlUser>()
                 .DistinctBy(user => user.Uid, StringComparer.Ordinal)
                 .ToArray();
-            owners = users.Select(user => (string?)user.Uid).ToArray();
+            owners = users.Select(user => user.Uid).ToArray();
         }
 
         var files = new List<YtdlFile>();

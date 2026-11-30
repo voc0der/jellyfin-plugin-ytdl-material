@@ -133,33 +133,24 @@ public class StreamController : ControllerBase
         var method = HttpMethods.IsHead(Request.Method) ? HttpMethod.Head : HttpMethod.Get;
         var range = Request.Headers.Range.ToString();
         var aborted = HttpContext.RequestAborted;
-        HttpResponseMessage? upstream = null;
         try
         {
             if (kind == StreamVariant.Original)
             {
                 var url = connection.Build("stream", record.Owner is null ? [new("uid", uid)] : [new("uid", uid), new("library", record.Owner)]);
-                upstream = await _client.OpenStreamAsync(connection, url, authenticate: true, method, range, HeadersTimeout, aborted).ConfigureAwait(false);
-            }
-            else
-            {
-                upstream = await OpenCopyAsync(connection, uid, record.Owner, method, range, configuration.GetPlaybackPreparationTimeout(), aborted).ConfigureAwait(false);
-                if (upstream is null)
-                {
-                    return StatusCode(StatusCodes.Status503ServiceUnavailable);
-                }
+                using var original = await _client.OpenStreamAsync(connection, url, authenticate: true, method, range, HeadersTimeout, aborted).ConfigureAwait(false);
+                return await RelayAsync(original, method, aborted).ConfigureAwait(false);
             }
 
-            return await RelayAsync(upstream, method, aborted).ConfigureAwait(false);
+            using var copy = await OpenCopyAsync(connection, uid, record.Owner, method, range, configuration.GetPlaybackPreparationTimeout(), aborted).ConfigureAwait(false);
+            return copy is null
+                ? StatusCode(StatusCodes.Status503ServiceUnavailable)
+                : await RelayAsync(copy, method, aborted).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is YtdlConnectionException or YtdlConfigurationException or YtdlApiException)
         {
             _logger.LogWarning("Could not stream {Uid} from ytdl-material: {Reason}", LogSanitizer.ForLog(uid), ex.Message);
             return StatusCode(StatusCodes.Status502BadGateway);
-        }
-        finally
-        {
-            upstream?.Dispose();
         }
     }
 

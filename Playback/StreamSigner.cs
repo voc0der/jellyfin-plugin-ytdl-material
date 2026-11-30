@@ -56,7 +56,7 @@ public sealed class StreamSigner
     public string Sign(StreamVariant variant, string uid)
     {
         ArgumentException.ThrowIfNullOrEmpty(uid);
-        var mac = HMACSHA256.HashData(GetKey(), Encoding.UTF8.GetBytes(variant.ToString() + "\n" + uid));
+        var mac = HMACSHA256.HashData(GetKey(), Encoding.UTF8.GetBytes($"{variant}\n{uid}"));
         return Base64UrlEncode(mac.AsSpan(0, SignatureBytes));
     }
 

@@ -110,7 +110,7 @@ public class PlaylistWriter
         else
         {
             playlistId = existing.Id;
-            if (!string.Equals(record?.Fingerprint, fingerprint, StringComparison.Ordinal)
+            if (!string.Equals(record!.Fingerprint, fingerprint, StringComparison.Ordinal)
                 || !existing.LinkedChildren.Select(child => child.ItemId ?? Guid.Empty).SequenceEqual(ids))
             {
                 await _playlistManager.UpdatePlaylist(new PlaylistUpdateRequest

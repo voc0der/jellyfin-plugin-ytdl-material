@@ -361,7 +361,8 @@ const server = createServer(async (req, res) => {
         const answer = route(who, body);
         return typeof answer === 'number' ? send(res, answer, 'Not Found') : send(res, 200, answer);
     } catch (error) {
-        return send(res, 500, String(error));
+        console.error(error);
+        return send(res, 500, 'Internal Server Error');
     }
 });
 
