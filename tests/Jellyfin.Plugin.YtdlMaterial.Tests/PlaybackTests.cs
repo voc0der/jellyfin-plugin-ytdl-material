@@ -3,11 +3,15 @@ using Jellyfin.Plugin.YtdlMaterial.Api;
 using Jellyfin.Plugin.YtdlMaterial.Configuration;
 using Jellyfin.Plugin.YtdlMaterial.Playback;
 using Jellyfin.Plugin.YtdlMaterial.Sync;
+using MediaBrowser.Common.Net;
+using MediaBrowser.Controller;
+using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Model.Dlna;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.MediaInfo;
 using Microsoft.AspNetCore.Http;
+using NSubstitute;
 
 namespace Jellyfin.Plugin.YtdlMaterial.Tests;
 
@@ -52,6 +56,32 @@ public class StreamLinkTests
 
         Assert.StartsWith("http://127.0.0.1:8096/jf/Plugins/YtdlMaterial/Stream/a%20b?variant=compatible&sig=", link, StringComparison.Ordinal);
         Assert.True(signer.Verify(StreamVariant.Compatible, "a b", link.Split("sig=")[1]));
+    }
+
+    [Theory]
+    [InlineData(8096, "", false, "http://127.0.0.1:8096")]
+    [InlineData(8096, "/jellyfin/", false, "http://127.0.0.1:8096/jellyfin")]
+    [InlineData(9000, "media", false, "http://127.0.0.1:9000/media")]
+    [InlineData(8096, null, true, "http://[::1]:8096")]
+    public void TheBase_IsAlwaysLoopback(int port, string? baseUrl, bool ipv6, string expected)
+    {
+        Assert.Equal(expected, StreamLinks.LoopbackBase(port, baseUrl, ipv6));
+    }
+
+    [Fact]
+    public void ThePublishedServerUrl_NeverReachesALink()
+    {
+        // Jellyfin's GetApiUrlForLocalAccess answers with the published URL when one is set,
+        // which sent Jellyfin's own stream requests through the reverse proxy.
+        using var directory = new TempDirectory();
+        var appHost = Substitute.For<IServerApplicationHost>();
+        appHost.HttpPort.Returns(8096);
+        appHost.GetApiUrlForLocalAccess(default, default).ReturnsForAnyArgs("https://jellyfin.example.com");
+        var configuration = Substitute.For<IServerConfigurationManager>();
+        configuration.GetConfiguration("network").Returns(new NetworkConfiguration { BaseUrl = "/jf", EnableIPv4 = true });
+        var links = new StreamLinks(appHost, configuration, new StreamSigner(new PluginPaths(directory.Path), new ListLogger<StreamSigner>()));
+
+        Assert.StartsWith("http://127.0.0.1:8096/jf/Plugins/YtdlMaterial/Stream/u1?", links.For("u1", StreamVariant.Original), StringComparison.Ordinal);
     }
 
     [Theory]
@@ -123,9 +153,10 @@ public class PlaybackInfoFilterTests
 {
     private static readonly Guid ItemId = Guid.Parse("11111111-2222-3333-4444-555555555555");
 
-    private static MediaSourceInfo Original(bool direct, bool transcode = true) => new()
+    private static MediaSourceInfo Original(bool direct, bool transcode = true, bool probed = true) => new()
     {
         Id = ItemId.ToString("N"),
+        MediaStreams = probed ? [new MediaStream { Type = MediaStreamType.Video, Codec = "hevc" }] : [],
         SupportsDirectPlay = direct,
         SupportsDirectStream = direct,
         SupportsTranscoding = transcode,
@@ -172,6 +203,20 @@ public class PlaybackInfoFilterTests
         Assert.Equal(CompatibleSourceProvider.SourceIdFor(ItemId), info.MediaSources[0].Id);
         Assert.False(info.MediaSources[1].SupportsTranscoding);
         Assert.Null(info.ErrorCode);
+    }
+
+    [Fact]
+    public async Task AnOriginalJellyfinCouldNotProbe_NeverMakesYtdlMaterialTranscode()
+    {
+        // A failed probe leaves no streams, so Jellyfin cannot say the client plays the
+        // original; that is no reason to transcode the whole file.
+        var calls = new List<int>();
+        var info = new PlaybackInfoResponse { MediaSources = [Original(direct: false, probed: false), Copy()] };
+
+        await PlaybackInfoFilter.AdjustAsync(info, ItemId, new PluginConfiguration(), Ready(calls));
+
+        Assert.Empty(calls);
+        Assert.Equal(PlaybackErrorCode.NoCompatibleStream, info.ErrorCode);
     }
 
     [Fact]

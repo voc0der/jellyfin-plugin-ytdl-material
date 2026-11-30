@@ -96,6 +96,12 @@ public class ItemWriter
     }
 
     /// <summary>
+    /// Gets the base every item's stream link starts with. When it changes, every item's link
+    /// does, so a synchronization must not skip the catalog.
+    /// </summary>
+    public virtual string LinkBase => _links.Base;
+
+    /// <summary>
     /// Gets the id a file's item has.
     /// </summary>
     /// <param name="file">The file.</param>
