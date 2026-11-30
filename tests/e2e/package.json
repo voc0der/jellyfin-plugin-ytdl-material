@@ -1,0 +1,13 @@
+{
+  "name": "ytdl-material-e2e",
+  "version": "1.0.0",
+  "description": "Drives the ytdl-material plugin in a real Jellyfin against a stand-in ytdl-material.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0"
+  }
+}

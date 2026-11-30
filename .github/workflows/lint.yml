@@ -1,0 +1,59 @@
+name: Lint
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: 11.0.x
+
+    - name: Setup Node
+      uses: actions/setup-node@v7
+      with:
+        node-version: 26
+
+    - name: Restore dependencies
+      run: |
+        dotnet restore
+        dotnet restore tests/Jellyfin.Plugin.YtdlMaterial.Tests/Jellyfin.Plugin.YtdlMaterial.Tests.csproj
+
+    - name: Check plugin GUID
+      run: bash scripts/verify-plugin-guid.sh
+
+    - name: Run unit tests
+      run: dotnet test tests/Jellyfin.Plugin.YtdlMaterial.Tests/Jellyfin.Plugin.YtdlMaterial.Tests.csproj --configuration Release --no-restore
+
+    # The settings page is the only JavaScript this plugin ships, inline in its HTML. A syntax
+    # error there builds, embeds and passes every C# test, then leaves the page blank.
+    - name: Check the settings page script parses
+      run: |
+        sed -n '/<script type="text\/javascript">/,/<\/script>/p' Configuration/configPage.html \
+          | sed '1d;$d' > "$RUNNER_TEMP/configPage.js"
+        test -s "$RUNNER_TEMP/configPage.js"
+        node --check "$RUNNER_TEMP/configPage.js"
+
+    - name: Check whitespace formatting
+      run: dotnet format whitespace --verify-no-changes --verbosity minimal
+
+    - name: Check C# style formatting
+      run: dotnet format style --verify-no-changes --severity warn --verbosity minimal
+
+    - name: Check test whitespace formatting
+      run: dotnet format tests/Jellyfin.Plugin.YtdlMaterial.Tests/Jellyfin.Plugin.YtdlMaterial.Tests.csproj whitespace --verify-no-changes --verbosity minimal
+
+    - name: Check test C# style formatting
+      run: dotnet format tests/Jellyfin.Plugin.YtdlMaterial.Tests/Jellyfin.Plugin.YtdlMaterial.Tests.csproj style --verify-no-changes --severity warn --verbosity minimal

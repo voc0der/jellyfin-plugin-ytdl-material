@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>ytdl-material</title>
+</head>
+<body>
+    <div id="YtdlMaterialConfigPage" data-role="page" class="page type-interior pluginConfigurationPage"
+         data-require="emby-input,emby-button,emby-checkbox">
+        <div data-role="content">
+            <div class="content-primary">
+                <form id="YtdlMaterialConfigForm" onsubmit="return window.YtdlMaterialConfigSubmit(event, this);">
+                    <div class="verticalSection">
+                        <h2 class="sectionTitle">ytdl-material</h2>
+
+                        <div class="checkboxContainer checkboxContainer-withDescription">
+                            <label>
+                                <input id="chkEnabled" type="checkbox" is="emby-checkbox" />
+                                <span>Enable integration</span>
+                            </label>
+                            <div class="fieldDescription checkboxFieldDescription">
+                                Off, nothing synchronizes and nothing new starts playing. The library stays as it is,
+                                and picks up where it left off when this is switched back on.
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="verticalSection" style="margin-top: 1.5em;">
+                        <h2 class="sectionTitle">Connection</h2>
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="txtYtdlUrl">ytdl-material internal URL</label>
+                            <input id="txtYtdlUrl" type="url" is="emby-input" placeholder="http://ytdl-material:17442" autocomplete="off" required />
+                            <div class="fieldDescription">
+                                ytdl-material as the Jellyfin server reaches it, including any URL base. Clients never
+                                need to reach it: Jellyfin streams from it on their behalf. HTTPS certificates are
+                                verified, except on private and loopback addresses (for example https://192.168.1.20),
+                                where self-signed certificates are accepted.
+                            </div>
+                        </div>
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="txtAdminApiKey">Admin API key</label>
+                            <input id="txtAdminApiKey" type="password" is="emby-input" autocomplete="new-password" spellcheck="false" />
+                            <div id="adminApiKeyNote" class="fieldDescription">
+                                ytdl-material's server admin key, generated under its Settings, Main, Server, Admin API key.
+                                A profile token is not enough: it reads one account's library only.
+                            </div>
+                        </div>
+                        <div>
+                            <button id="btnTest" is="emby-button" type="button" class="raised">
+                                <span>Test connection</span>
+                            </button>
+                            <div id="testResult" class="fieldDescription" role="status" style="margin-top: 0.6em; line-height: 1.8;"></div>
+                        </div>
+                    </div>
+
+                    <div class="verticalSection" style="margin-top: 1.5em;">
+                        <h2 class="sectionTitle">Library</h2>
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="txtLibraryName">Library display name</label>
+                            <input id="txtLibraryName" type="text" is="emby-input" maxlength="100" placeholder="YouTube" />
+                            <div class="fieldDescription">
+                                The library under My Media. Renaming it, here or under Dashboard, Libraries, keeps every
+                                item, its watch state and every playlist.
+                            </div>
+                        </div>
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="txtSyncInterval">Synchronization interval (minutes)</label>
+                            <input id="txtSyncInterval" type="number" is="emby-input" min="5" max="10080" step="1" />
+                            <div class="fieldDescription">
+                                How often to ask ytdl-material whether anything changed. When nothing did, that costs one
+                                small request. Saving these settings also synchronizes straight away.
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="verticalSection" style="margin-top: 1.5em;">
+                        <h2 class="sectionTitle">Import</h2>
+                        <div class="checkboxContainer checkboxContainer-withDescription">
+                            <label>
+                                <input id="chkImportChannels" type="checkbox" is="emby-checkbox" />
+                                <span>Import channels</span>
+                            </label>
+                            <div class="fieldDescription checkboxFieldDescription">Videos of channel subscriptions, each channel as a playlist, newest first.</div>
+                        </div>
+                        <div class="checkboxContainer checkboxContainer-withDescription">
+                            <label>
+                                <input id="chkImportPlaylists" type="checkbox" is="emby-checkbox" />
+                                <span>Import playlists</span>
+                            </label>
+                            <div class="fieldDescription checkboxFieldDescription">ytdl-material's playlists, in their own order, and the videos in them.</div>
+                        </div>
+                        <div class="checkboxContainer checkboxContainer-withDescription">
+                            <label>
+                                <input id="chkImportStandalone" type="checkbox" is="emby-checkbox" />
+                                <span>Import standalone videos</span>
+                            </label>
+                            <div class="fieldDescription checkboxFieldDescription">Videos downloaded on their own, outside any subscription.</div>
+                        </div>
+                        <div class="checkboxContainer checkboxContainer-withDescription">
+                            <label>
+                                <input id="chkImportSubscriptions" type="checkbox" is="emby-checkbox" />
+                                <span>Import subscriptions</span>
+                            </label>
+                            <div class="fieldDescription checkboxFieldDescription">Videos of playlist subscriptions, each subscription as a playlist.</div>
+                        </div>
+                        <div class="checkboxContainer checkboxContainer-withDescription">
+                            <label>
+                                <input id="chkImportAudio" type="checkbox" is="emby-checkbox" />
+                                <span>Import audio-only media</span>
+                            </label>
+                            <div class="fieldDescription checkboxFieldDescription">Off by default: only videos are imported.</div>
+                        </div>
+                        <div class="checkboxContainer checkboxContainer-withDescription">
+                            <label>
+                                <input id="chkImportShorts" type="checkbox" is="emby-checkbox" />
+                                <span>Import Shorts</span>
+                            </label>
+                            <div class="fieldDescription checkboxFieldDescription">
+                                YouTube Shorts: videos from a Shorts address, or a minute long or less.
+                            </div>
+                        </div>
+                        <div class="checkboxContainer checkboxContainer-withDescription">
+                            <label>
+                                <input id="chkSyncDeletions" type="checkbox" is="emby-checkbox" />
+                                <span>Synchronize deletions</span>
+                            </label>
+                            <div class="fieldDescription checkboxFieldDescription">
+                                Remove from the library what ytdl-material no longer has. Nothing in ytdl-material is ever
+                                deleted from here, whatever this is set to: deleting an item in Jellyfin only removes it
+                                until the next synchronization puts it back.
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="verticalSection" style="margin-top: 1.5em;">
+                        <h2 class="sectionTitle">Playback</h2>
+                        <div class="checkboxContainer checkboxContainer-withDescription">
+                            <label>
+                                <input id="chkAllowYtdlTranscoding" type="checkbox" is="emby-checkbox" />
+                                <span>Allow ytdl-material transcoding</span>
+                            </label>
+                            <div class="fieldDescription checkboxFieldDescription">
+                                When a client cannot play a video as it is, it plays ytdl-material's H.264 and AAC copy
+                                instead. ytdl-material makes the copy the first time, and keeps it.
+                            </div>
+                        </div>
+                        <div class="checkboxContainer checkboxContainer-withDescription">
+                            <label>
+                                <input id="chkAllowJellyfinTranscoding" type="checkbox" is="emby-checkbox" />
+                                <span>Allow Jellyfin transcoding</span>
+                            </label>
+                            <div class="fieldDescription checkboxFieldDescription">
+                                Let Jellyfin transcode or remux these videos itself when nothing else plays. Off, a video
+                                that neither plays as it is nor through ytdl-material's copy shows an error instead.
+                            </div>
+                        </div>
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="txtPreparationTimeout">Playback preparation timeout (seconds)</label>
+                            <input id="txtPreparationTimeout" type="number" is="emby-input" min="1" max="900" step="1" />
+                            <div class="fieldDescription">How long playback waits for ytdl-material to finish its copy before giving up on it.</div>
+                        </div>
+                    </div>
+
+                    <div class="verticalSection" style="margin-top: 1.5em;">
+                        <h2 class="sectionTitle">Access</h2>
+                        <div class="checkboxContainer checkboxContainer-withDescription">
+                            <label>
+                                <input id="chkFilterContentByUser" type="checkbox" is="emby-checkbox" />
+                                <span>Filter content by user</span>
+                            </label>
+                            <div class="fieldDescription checkboxFieldDescription">
+                                Each Jellyfin user sees only what the ytdl-material account with the same user name can
+                                see: their own library, and libraries shared with everyone. A user with no such account
+                                sees nothing. This is enforced by Jellyfin's blocked tags, which the plugin keeps up to
+                                date on each user, and on every request for one of these items.
+                            </div>
+                        </div>
+                        <div class="checkboxContainer checkboxContainer-withDescription">
+                            <label>
+                                <input id="chkDebugLogging" type="checkbox" is="emby-checkbox" />
+                                <span>Debug logging</span>
+                            </label>
+                            <div class="fieldDescription checkboxFieldDescription">Log each step of a synchronization.</div>
+                        </div>
+                    </div>
+
+                    <div class="verticalSection" style="margin-top: 1.5em;">
+                        <h2 class="sectionTitle">Status</h2>
+                        <div id="statusList" class="fieldDescription" style="line-height: 1.8;"></div>
+                        <div style="margin-top: 0.8em;">
+                            <button id="btnSynchronize" is="emby-button" type="button" class="raised">
+                                <span>Synchronize now</span>
+                            </button>
+                        </div>
+                        <div class="fieldDescription" style="margin-top: 1em;">
+                            The admin key stays on the Jellyfin server; clients only ever talk to Jellyfin. A key saved
+                            here can be read back by any administrator credential. To keep it out of Jellyfin's
+                            configuration, set YTDL_MATERIAL_ADMIN_API_KEY_FILE (or YTDL_MATERIAL_ADMIN_API_KEY) in
+                            Jellyfin's environment instead.
+                        </div>
+                    </div>
+
+                    <div style="margin-top: 2em;">
+                        <button id="btnSave" is="emby-button" type="submit" class="raised button-submit block">
+                            <span>Save</span>
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+        <script type="text/javascript">
+        var YtdlMaterialConfig = {
+            pluginId: 'cc042ae4-6079-43ed-ba0c-5a6a4ac3306d',
+            loaded: false
+        };
+
+        function ytdlValue(source, pascalKey, camelKey, fallbackValue) {
+            if (source && source[pascalKey] !== undefined && source[pascalKey] !== null) {
+                return source[pascalKey];
+            }
+
+            if (source && source[camelKey] !== undefined && source[camelKey] !== null) {
+                return source[camelKey];
+            }
+
+            return fallbackValue;
+        }
+
+        function ytdlSetValue(config, pascalKey, camelKey, value) {
+            if (config && Object.prototype.hasOwnProperty.call(config, camelKey)
+                && !Object.prototype.hasOwnProperty.call(config, pascalKey)) {
+                config[camelKey] = value;
+                return;
+            }
+
+            config[pascalKey] = value;
+        }
+
+        function ytdlLine(ok, text) {
+            var line = document.createElement('div');
+            var mark = document.createElement('span');
+            mark.className = 'material-icons';
+            mark.setAttribute('aria-hidden', 'true');
+            mark.style.verticalAlign = 'middle';
+            mark.style.marginRight = '0.4em';
+            mark.style.fontSize = '1.2em';
+            mark.textContent = ok === null ? 'info_outline' : (ok ? 'check_circle' : 'error_outline');
+            var label = document.createElement('span');
+            label.textContent = text;
+            line.appendChild(mark);
+            line.appendChild(label);
+            return line;
+        }
+
+        function ytdlWhen(value) {
+            if (!value) {
+                return 'never';
+            }
+
+            var date = new Date(value);
+            return isNaN(date.getTime()) ? 'never' : date.toLocaleString();
+        }
+
+        function ytdlRenderStatus(status) {
+            var list = document.getElementById('statusList');
+            list.innerHTML = '';
+            if (!status) {
+                list.appendChild(ytdlLine(false, 'Could not read this plugin\'s status.'));
+                return;
+            }
+
+            if (!ytdlValue(status, 'Enabled', 'enabled', false)) {
+                list.appendChild(ytdlLine(null, 'The integration is switched off. The library is kept as it is.'));
+            }
+
+            if (!ytdlValue(status, 'Configured', 'configured', false)) {
+                list.appendChild(ytdlLine(false, 'Enter ytdl-material\'s address and admin API key, then save.'));
+            } else if (ytdlValue(status, 'ApiKeySource', 'apiKeySource', '') === 'environment') {
+                list.appendChild(ytdlLine(true, 'The admin API key comes from the environment.'));
+            }
+
+            var library = ytdlValue(status, 'LibraryName', 'libraryName', null);
+            list.appendChild(library
+                ? ytdlLine(true, 'Library ' + library + ': ' + ytdlValue(status, 'Items', 'items', 0) + ' items and '
+                    + ytdlValue(status, 'Playlists', 'playlists', 0) + ' playlists.')
+                : ytdlLine(null, 'The library is created by the first synchronization.'));
+
+            if (ytdlValue(status, 'Running', 'running', false)) {
+                list.appendChild(ytdlLine(null, 'Synchronizing now.'));
+            }
+
+            var error = ytdlValue(status, 'LastError', 'lastError', null);
+            if (error) {
+                list.appendChild(ytdlLine(false, 'The last synchronization, at ' + ytdlWhen(ytdlValue(status, 'LastAttempt', 'lastAttempt', null))
+                    + ', failed: ' + error + ' The library was left as it was.'));
+            } else if (ytdlValue(status, 'LastSuccess', 'lastSuccess', null)) {
+                list.appendChild(ytdlLine(true, 'Last synchronized ' + ytdlWhen(ytdlValue(status, 'LastSuccess', 'lastSuccess', null)) + '.'));
+            }
+
+            (ytdlValue(status, 'Warnings', 'warnings', []) || []).slice(0, 10).forEach(function (warning) {
+                list.appendChild(ytdlLine(false, warning));
+            });
+
+            if (library && ytdlValue(status, 'MultiUser', 'multiUser', false) === false && ytdlValue(status, 'Items', 'items', 0) > 0) {
+                list.appendChild(ytdlLine(null, 'ytdl-material runs in single-user mode, so every Jellyfin user sees the whole library.'));
+            }
+        }
+
+        function ytdlLoadStatus() {
+            return ApiClient.ajax({
+                type: 'GET',
+                url: ApiClient.getUrl('Plugins/YtdlMaterial/Status'),
+                dataType: 'json'
+            }).then(function (status) {
+                ytdlRenderStatus(status);
+            }, function () {
+                ytdlRenderStatus(null);
+            });
+        }
+
+        function ytdlApplyKeyField(fromEnvironment, storedKey) {
+            var input = document.getElementById('txtAdminApiKey');
+            var note = document.getElementById('adminApiKeyNote');
+            input.disabled = !!fromEnvironment;
+            input.value = fromEnvironment ? '' : (storedKey || '');
+            input.placeholder = fromEnvironment ? 'Supplied by the environment' : '';
+            if (fromEnvironment) {
+                note.textContent = 'Supplied by the environment, which takes precedence over anything saved here.';
+            }
+        }
+
+        function ytdlTest() {
+            var button = document.getElementById('btnTest');
+            var result = document.getElementById('testResult');
+            var keyInput = document.getElementById('txtAdminApiKey');
+            button.disabled = true;
+            result.innerHTML = '';
+            result.textContent = 'Testing...';
+            ApiClient.ajax({
+                type: 'POST',
+                url: ApiClient.getUrl('Plugins/YtdlMaterial/Test'),
+                data: JSON.stringify({
+                    url: document.getElementById('txtYtdlUrl').value,
+                    apiKey: keyInput.disabled ? '' : keyInput.value
+                }),
+                contentType: 'application/json',
+                dataType: 'json'
+            }).then(function (response) {
+                result.innerHTML = '';
+                (ytdlValue(response, 'Checks', 'checks', []) || []).forEach(function (check) {
+                    var outcome = ytdlValue(check, 'Result', 'result', 'fail');
+                    result.appendChild(ytdlLine(outcome === 'info' ? null : outcome === 'ok',
+                        ytdlValue(check, 'Name', 'name', '') + ': ' + ytdlValue(check, 'Message', 'message', '')));
+                });
+            }, function () {
+                result.textContent = 'The test could not run. Check that you are signed in as an administrator.';
+            }).then(function () {
+                button.disabled = false;
+            });
+        }
+
+        function ytdlSynchronize() {
+            var button = document.getElementById('btnSynchronize');
+            button.disabled = true;
+            ApiClient.ajax({
+                type: 'POST',
+                url: ApiClient.getUrl('Plugins/YtdlMaterial/Synchronize')
+            }).then(function () {
+                return ytdlLoadStatus();
+            }, function () {
+                Dashboard.alert('Could not start a synchronization.');
+            }).then(function () {
+                button.disabled = false;
+            });
+        }
+
+        document.getElementById('btnTest').addEventListener('click', ytdlTest);
+        document.getElementById('btnSynchronize').addEventListener('click', ytdlSynchronize);
+
+        document.getElementById('YtdlMaterialConfigPage').addEventListener('pageshow', function () {
+            Dashboard.showLoadingMsg();
+            YtdlMaterialConfig.loaded = false;
+            document.getElementById('btnSave').disabled = true;
+            ApiClient.getPluginConfiguration(YtdlMaterialConfig.pluginId).then(function (config) {
+                document.getElementById('chkEnabled').checked = !!ytdlValue(config, 'Enabled', 'enabled', true);
+                document.getElementById('txtYtdlUrl').value = ytdlValue(config, 'YtdlUrl', 'ytdlUrl', '');
+                ytdlApplyKeyField(ytdlValue(config, 'AdminApiKeyFromEnvironment', 'adminApiKeyFromEnvironment', false), ytdlValue(config, 'AdminApiKey', 'adminApiKey', ''));
+                document.getElementById('txtLibraryName').value = ytdlValue(config, 'LibraryName', 'libraryName', 'YouTube');
+                document.getElementById('txtSyncInterval').value = ytdlValue(config, 'SyncIntervalMinutes', 'syncIntervalMinutes', 60);
+                document.getElementById('chkImportChannels').checked = !!ytdlValue(config, 'ImportChannels', 'importChannels', true);
+                document.getElementById('chkImportPlaylists').checked = !!ytdlValue(config, 'ImportPlaylists', 'importPlaylists', true);
+                document.getElementById('chkImportStandalone').checked = !!ytdlValue(config, 'ImportStandaloneVideos', 'importStandaloneVideos', true);
+                document.getElementById('chkImportSubscriptions').checked = !!ytdlValue(config, 'ImportSubscriptions', 'importSubscriptions', true);
+                document.getElementById('chkImportAudio').checked = !!ytdlValue(config, 'ImportAudio', 'importAudio', false);
+                document.getElementById('chkImportShorts').checked = !!ytdlValue(config, 'ImportShorts', 'importShorts', true);
+                document.getElementById('chkSyncDeletions').checked = !!ytdlValue(config, 'SyncDeletions', 'syncDeletions', true);
+                document.getElementById('chkAllowYtdlTranscoding').checked = !!ytdlValue(config, 'AllowYtdlTranscoding', 'allowYtdlTranscoding', true);
+                document.getElementById('chkAllowJellyfinTranscoding').checked = !!ytdlValue(config, 'AllowJellyfinTranscoding', 'allowJellyfinTranscoding', false);
+                document.getElementById('txtPreparationTimeout').value = ytdlValue(config, 'PlaybackPreparationTimeoutSeconds', 'playbackPreparationTimeoutSeconds', 120);
+                document.getElementById('chkFilterContentByUser').checked = !!ytdlValue(config, 'FilterContentByUser', 'filterContentByUser', true);
+                document.getElementById('chkDebugLogging').checked = !!ytdlValue(config, 'DebugLogging', 'debugLogging', false);
+                document.getElementById('testResult').textContent = '';
+                YtdlMaterialConfig.loaded = true;
+                document.getElementById('btnSave').disabled = false;
+                return ytdlLoadStatus();
+            }).then(function () {
+                Dashboard.hideLoadingMsg();
+            }).catch(function () {
+                Dashboard.hideLoadingMsg();
+                Dashboard.alert('Failed to load ytdl-material configuration.');
+            });
+        });
+
+        window.YtdlMaterialConfigSubmit = function (e) {
+            if (e && typeof e.preventDefault === 'function') {
+                e.preventDefault();
+            }
+
+            // Saving before the settings loaded would write the form's empty defaults over them.
+            if (!YtdlMaterialConfig.loaded) {
+                return false;
+            }
+
+            Dashboard.showLoadingMsg();
+            ApiClient.getPluginConfiguration(YtdlMaterialConfig.pluginId).then(function (config) {
+                var interval = parseInt(document.getElementById('txtSyncInterval').value, 10);
+                var timeout = parseInt(document.getElementById('txtPreparationTimeout').value, 10);
+                ytdlSetValue(config, 'Enabled', 'enabled', document.getElementById('chkEnabled').checked);
+                ytdlSetValue(config, 'YtdlUrl', 'ytdlUrl', document.getElementById('txtYtdlUrl').value.trim());
+                if (!document.getElementById('txtAdminApiKey').disabled) {
+                    ytdlSetValue(config, 'AdminApiKey', 'adminApiKey', document.getElementById('txtAdminApiKey').value.trim());
+                }
+
+                ytdlSetValue(config, 'LibraryName', 'libraryName', document.getElementById('txtLibraryName').value.trim() || 'YouTube');
+                ytdlSetValue(config, 'SyncIntervalMinutes', 'syncIntervalMinutes', interval >= 5 && interval <= 10080 ? interval : 60);
+                ytdlSetValue(config, 'ImportChannels', 'importChannels', document.getElementById('chkImportChannels').checked);
+                ytdlSetValue(config, 'ImportPlaylists', 'importPlaylists', document.getElementById('chkImportPlaylists').checked);
+                ytdlSetValue(config, 'ImportStandaloneVideos', 'importStandaloneVideos', document.getElementById('chkImportStandalone').checked);
+                ytdlSetValue(config, 'ImportSubscriptions', 'importSubscriptions', document.getElementById('chkImportSubscriptions').checked);
+                ytdlSetValue(config, 'ImportAudio', 'importAudio', document.getElementById('chkImportAudio').checked);
+                ytdlSetValue(config, 'ImportShorts', 'importShorts', document.getElementById('chkImportShorts').checked);
+                ytdlSetValue(config, 'SyncDeletions', 'syncDeletions', document.getElementById('chkSyncDeletions').checked);
+                ytdlSetValue(config, 'AllowYtdlTranscoding', 'allowYtdlTranscoding', document.getElementById('chkAllowYtdlTranscoding').checked);
+                ytdlSetValue(config, 'AllowJellyfinTranscoding', 'allowJellyfinTranscoding', document.getElementById('chkAllowJellyfinTranscoding').checked);
+                ytdlSetValue(config, 'PlaybackPreparationTimeoutSeconds', 'playbackPreparationTimeoutSeconds', timeout >= 1 && timeout <= 900 ? timeout : 120);
+                ytdlSetValue(config, 'FilterContentByUser', 'filterContentByUser', document.getElementById('chkFilterContentByUser').checked);
+                ytdlSetValue(config, 'DebugLogging', 'debugLogging', document.getElementById('chkDebugLogging').checked);
+                return ApiClient.updatePluginConfiguration(YtdlMaterialConfig.pluginId, config).then(function (result) {
+                    Dashboard.processPluginConfigurationUpdateResult(result);
+                    return ytdlLoadStatus();
+                });
+            }).catch(function () {
+                Dashboard.hideLoadingMsg();
+                Dashboard.alert('Failed to save ytdl-material configuration.');
+            });
+
+            return false;
+        };
+        </script>
+    </div>
+</body>
+</html>

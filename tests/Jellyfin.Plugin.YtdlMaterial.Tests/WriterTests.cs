@@ -1,0 +1,441 @@
+using Jellyfin.Data;
+using Jellyfin.Data.Enums;
+using Jellyfin.Data.Events.Users;
+using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Database.Implementations.Enums;
+using Jellyfin.Plugin.YtdlMaterial.Catalog;
+using Jellyfin.Plugin.YtdlMaterial.Configuration;
+using Jellyfin.Plugin.YtdlMaterial.Library;
+using Jellyfin.Plugin.YtdlMaterial.Playback;
+using Jellyfin.Plugin.YtdlMaterial.Sync;
+using Jellyfin.Plugin.YtdlMaterial.Ytdl;
+using MediaBrowser.Controller.Chapters;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Playlists;
+using MediaBrowser.Model.Entities;
+using MediaBrowser.Model.Playlists;
+using MediaBrowser.Model.Tasks;
+using NSubstitute;
+
+namespace Jellyfin.Plugin.YtdlMaterial.Tests;
+
+/// <summary>
+/// Tests that set Jellyfin's static services on <see cref="BaseItem"/>, which items use to save
+/// themselves, so they never run alongside each other.
+/// </summary>
+[CollectionDefinition("JellyfinStatics")]
+public sealed class JellyfinStaticsCollection
+{
+}
+
+[Collection("JellyfinStatics")]
+public sealed class ItemWriterWriteTests : IDisposable
+{
+    private readonly TempDirectory _directory = new();
+    private readonly ILibraryManager _libraryManager = Substitute.For<ILibraryManager>();
+    private readonly IChapterManager _chapters = Substitute.For<IChapterManager>();
+    private readonly FakeYtdlClient _client = new();
+    private readonly Folder _folder = new() { Id = Guid.NewGuid(), Name = "library" };
+    private readonly ItemWriter _writer;
+
+    public ItemWriterWriteTests()
+    {
+        BaseItem.LibraryManager = _libraryManager;
+        _libraryManager.GetNewItemId(default!, default!).ReturnsForAnyArgs(call => new Guid(System.Security.Cryptography.MD5.HashData(System.Text.Encoding.UTF8.GetBytes(call.ArgAt<string>(0)))));
+        _libraryManager.GetItemById(_folder.Id).Returns(_folder);
+        _chapters.GetChapters(default).ReturnsForAnyArgs([]);
+        var paths = new PluginPaths(_directory.Path);
+        var links = new StreamLinks(() => "http://127.0.0.1:8096", new StreamSigner(paths, new ListLogger<StreamSigner>()));
+        _writer = new ItemWriter(_libraryManager, _chapters, _client, paths, links, new ListLogger<ItemWriter>());
+    }
+
+    public void Dispose() => _directory.Dispose();
+
+    private static YtdlFile File(string title = "Title") => new()
+    {
+        Uid = "u1",
+        Owner = "alice",
+        Title = title,
+        ThumbnailVersion = "1",
+        Chapters = [new YtdlChapter(0, "Intro"), new YtdlChapter(12.5, "Main")]
+    };
+
+    [Fact]
+    public async Task ANewFile_BecomesAnItemUnderTheLibraryFolder_WithItsThumbnailAndChapters()
+    {
+        var (change, record) = await _writer.WriteAsync(Connections.Default(), _folder, File(), null, false, CancellationToken.None);
+
+        Assert.Equal(ItemChange.Added, change);
+        Assert.Equal(_writer.IdFor(File()), record.ItemId);
+        Assert.Equal("alice", record.Owner);
+        Assert.Equal("1", record.ThumbnailVersion);
+        _libraryManager.Received(1).CreateItem(Arg.Is<BaseItem>(item => item.Id == record.ItemId && item.ParentId == _folder.Id && item.Name == "Title"), _folder);
+        await _libraryManager.Received(1).UpdateImagesAsync(Arg.Is<BaseItem>(item => item.GetImageInfo(ImageType.Primary, 0) != null), true);
+        _chapters.Received(1).SaveChapters(Arg.Any<BaseItem>(), Arg.Is<IReadOnlyList<ChapterInfo>>(chapters => chapters.Count == 2 && chapters[1].StartPositionTicks == TimeSpan.FromSeconds(12.5).Ticks));
+        Assert.Contains(_client.Calls, call => call.Path == "thumbnail/u1" && call.Library == "alice");
+    }
+
+    [Fact]
+    public async Task AFileWhoseItemWasDeleted_IsRestoredWithItsOldId()
+    {
+        var (_, first) = await _writer.WriteAsync(Connections.Default(), _folder, File(), null, false, CancellationToken.None);
+
+        // Jellyfin still holds the deleted item in memory, but its database does not.
+        _libraryManager.GetItemById(first.ItemId).Returns(new Video { Id = first.ItemId });
+        var (change, record) = await _writer.WriteAsync(Connections.Default(), _folder, File(), first, false, CancellationToken.None);
+
+        Assert.Equal(ItemChange.Restored, change);
+        Assert.Equal(first.ItemId, record.ItemId);
+        _libraryManager.Received(2).CreateItem(Arg.Any<BaseItem>(), _folder);
+    }
+
+    [Fact]
+    public async Task AnUnchangedFile_IsLeftAlone()
+    {
+        var (_, first) = await _writer.WriteAsync(Connections.Default(), _folder, File(), null, false, CancellationToken.None);
+        var existing = new Video { Id = first.ItemId, ParentId = _folder.Id };
+        ItemWriter.Apply(existing, File(), "ignored");
+        existing.Path = _libraryManager.ReceivedCalls().Select(call => call.GetArguments()[0]).OfType<Video>().First().Path;
+        existing.SetImage(new ItemImageInfo { Path = Directory.GetFiles(Path.Combine(_directory.Path, "images", "files")).Single(), Type = ImageType.Primary }, 0);
+        _libraryManager.GetItemById(first.ItemId).Returns(existing);
+        _chapters.GetChapters(first.ItemId).Returns([new ChapterInfo()]);
+        _libraryManager.ClearReceivedCalls();
+        _client.Calls.Clear();
+
+        var (change, _) = await _writer.WriteAsync(Connections.Default(), _folder, File(), first, true, CancellationToken.None);
+
+        Assert.Equal(ItemChange.None, change);
+        _libraryManager.DidNotReceiveWithAnyArgs().CreateItem(default!, default);
+        await _libraryManager.DidNotReceiveWithAnyArgs().UpdateItemAsync(default!, default!, default, default);
+        Assert.DoesNotContain(_client.Calls, call => call.Method == "IMAGE");
+    }
+
+    [Fact]
+    public async Task AChangedFile_IsUpdatedInPlace()
+    {
+        var (_, first) = await _writer.WriteAsync(Connections.Default(), _folder, File(), null, false, CancellationToken.None);
+        var existing = new Video { Id = first.ItemId, ParentId = _folder.Id };
+        _libraryManager.GetItemById(first.ItemId).Returns(existing);
+
+        var (change, _) = await _writer.WriteAsync(Connections.Default(), _folder, File("Renamed"), first, true, CancellationToken.None);
+
+        Assert.Equal(ItemChange.Updated, change);
+        Assert.Equal("Renamed", existing.Name);
+        await _libraryManager.Received(1).UpdateItemAsync(existing, _folder, ItemUpdateType.MetadataImport, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task AMissingThumbnail_NeverFailsTheItem()
+    {
+        _client.Image = (_, _) => throw new YtdlConnectionException("down", null);
+
+        var (change, record) = await _writer.WriteAsync(Connections.Default(), _folder, File(), null, false, CancellationToken.None);
+
+        Assert.Equal(ItemChange.Added, change);
+        Assert.Null(record.ThumbnailVersion);
+    }
+
+    [Fact]
+    public void Remove_DeletesTheItemButNothingElsewhere()
+    {
+        var item = new Video { Id = Guid.NewGuid() };
+        _libraryManager.GetItemById(item.Id).Returns(item);
+
+        Assert.True(_writer.Remove("u1", new ItemRecord { ItemId = item.Id }, _folder));
+        _libraryManager.Received(1).DeleteItem(item, Arg.Is<DeleteOptions>(options => !options.DeleteFileLocation), _folder, true);
+        Assert.False(_writer.Remove("u1", new ItemRecord { ItemId = Guid.NewGuid() }, _folder));
+    }
+}
+
+[Collection("JellyfinStatics")]
+public sealed class PlaylistWriterTests : IDisposable
+{
+    private readonly TempDirectory _directory = new();
+    private readonly IPlaylistManager _playlistManager = Substitute.For<IPlaylistManager>();
+    private readonly ILibraryManager _libraryManager = Substitute.For<ILibraryManager>();
+    private readonly FakeYtdlClient _client = new();
+    private readonly PlaylistWriter _writer;
+    private readonly Guid _owner = Guid.NewGuid();
+    private readonly Guid _playlistId = Guid.NewGuid();
+
+    public PlaylistWriterTests()
+    {
+        BaseItem.LibraryManager = _libraryManager;
+        _writer = new PlaylistWriter(_playlistManager, _libraryManager, _client, new PluginPaths(_directory.Path), new ListLogger<PlaylistWriter>());
+        _playlistManager.CreatePlaylist(default!).ReturnsForAnyArgs(Task.FromResult(new PlaylistCreationResult(_playlistId.ToString("N"))));
+    }
+
+    public void Dispose() => _directory.Dispose();
+
+    private static PlannedPlaylist Planned(params string[] uids) => new("playlist:alice:p", PlaylistSource.Playlist, "alice", "Mix", uids, uids.FirstOrDefault(), null);
+
+    [Fact]
+    public async Task ANewPlaylist_IsCreatedInOrder_ForItsOwner_SharedReadOnly()
+    {
+        var shared = Guid.NewGuid();
+        var ids = new Dictionary<string, Guid> { ["a"] = Guid.NewGuid(), ["b"] = Guid.NewGuid() };
+        _libraryManager.GetItemById(_playlistId).Returns(new Playlist { Id = _playlistId });
+
+        var (record, changed) = await _writer.WriteAsync(Connections.Default(), Planned("b", "a", "missing"), new PlaylistAudience(_owner, [shared, _owner], false), ids, false, null, CancellationToken.None);
+
+        Assert.True(changed);
+        Assert.Equal(_playlistId, record.PlaylistId);
+        await _playlistManager.Received(1).CreatePlaylist(Arg.Is<PlaylistCreationRequest>(request =>
+            request.Name == "Mix"
+            && request.UserId == _owner
+            && request.ItemIdList.SequenceEqual(new[] { ids["b"], ids["a"] })
+            && request.Users.Count == 1 && request.Users[0].UserId == shared && !request.Users[0].CanEdit
+            && request.Public == false
+            && request.MediaType == MediaType.Video));
+        Assert.Equal("b", record.CoverFileUid);
+    }
+
+    [Fact]
+    public async Task AChangedPlaylist_IsUpdated_AndAnUnchangedOneIsNot()
+    {
+        var ids = new Dictionary<string, Guid> { ["a"] = Guid.NewGuid(), ["b"] = Guid.NewGuid() };
+        var playlist = new Playlist { Id = _playlistId, OwnerUserId = _owner, LinkedChildren = [new LinkedChild { ItemId = ids["a"] }] };
+        _libraryManager.GetItemById(_playlistId).Returns(playlist);
+        var audience = new PlaylistAudience(_owner, [], true);
+        var (first, _) = await _writer.WriteAsync(Connections.Default(), Planned("a"), audience, ids, false, new PlaylistRecord { PlaylistId = _playlistId, OwnerUserId = _owner }, CancellationToken.None);
+        _playlistManager.ClearReceivedCalls();
+
+        var (_, unchanged) = await _writer.WriteAsync(Connections.Default(), Planned("a"), audience, ids, false, first, CancellationToken.None);
+        var (_, changed) = await _writer.WriteAsync(Connections.Default(), Planned("a", "b"), audience, ids, false, first, CancellationToken.None);
+
+        Assert.False(unchanged);
+        Assert.True(changed);
+        await _playlistManager.Received(1).UpdatePlaylist(Arg.Is<PlaylistUpdateRequest>(request => request.Ids!.SequenceEqual(new[] { ids["a"], ids["b"] }) && request.Public == true));
+    }
+
+    [Fact]
+    public async Task ANewOwner_GetsTheirOwnPlaylist()
+    {
+        var old = new Playlist { Id = Guid.NewGuid(), OwnerUserId = Guid.NewGuid() };
+        _libraryManager.GetItemById(old.Id).Returns(old);
+
+        await _writer.WriteAsync(Connections.Default(), Planned(), new PlaylistAudience(_owner, [], false), new Dictionary<string, Guid>(), false, new PlaylistRecord { PlaylistId = old.Id }, CancellationToken.None);
+
+        _libraryManager.Received(1).DeleteItem(old, Arg.Any<DeleteOptions>(), true);
+        await _playlistManager.Received(1).CreatePlaylist(Arg.Is<PlaylistCreationRequest>(request => request.UserId == _owner));
+    }
+
+    [Fact]
+    public async Task AChannel_UsesItsOwnArtwork()
+    {
+        _libraryManager.GetItemById(_playlistId).Returns(new Playlist { Id = _playlistId });
+        var channel = new PlannedPlaylist("channel:alice:c", PlaylistSource.Channel, "alice", "Chan", ["a"], "a", "c");
+
+        var (record, _) = await _writer.WriteAsync(Connections.Default(), channel, new PlaylistAudience(_owner, [], false), new Dictionary<string, Guid> { ["a"] = Guid.NewGuid() }, false, null, CancellationToken.None);
+
+        Assert.Contains(_client.Calls, call => call.Path == "subscriptionArtwork/c" && call.Library == "alice");
+        Assert.Equal("subscription:c", record.CoverFileUid);
+    }
+}
+
+public class AccessWriterTests
+{
+    private static User Person(string name, params string[] blocked)
+    {
+        var user = new User(name, "Default", "Default");
+        user.SetPreference(PreferenceKind.BlockedTags, blocked);
+        return user;
+    }
+
+    [Fact]
+    public async Task EveryUser_GetsTheirBlockedTags_AndOnlyChangedOnesAreSaved()
+    {
+        var alice = Person("alice");
+        var carol = Person("carol", "Horror");
+        var userManager = Substitute.For<IUserManager>();
+        userManager.GetUsers().Returns([alice, carol]);
+        var writer = new AccessWriter(userManager, new ListLogger<AccessWriter>());
+        YtdlUser[] accounts = [new("alice", "alice", false), new("bob", "bob", true)];
+
+        var changed = await writer.ApplyAsync(accounts, ["alice", "bob"], filtering: true);
+
+        Assert.Equal(1, changed);
+        Assert.Empty(alice.GetPreference(PreferenceKind.BlockedTags));
+        Assert.Equal(["Horror", "ytdl-material:alice", "ytdl-material:bob"], carol.GetPreference(PreferenceKind.BlockedTags));
+        await userManager.Received(1).UpdateUserAsync(carol);
+        await userManager.DidNotReceive().UpdateUserAsync(alice);
+    }
+
+    [Fact]
+    public async Task FilteringOff_GivesEveryoneBackTheLibrary()
+    {
+        var carol = Person("carol", "Horror", "ytdl-material:alice");
+        var userManager = Substitute.For<IUserManager>();
+        var writer = new AccessWriter(userManager, new ListLogger<AccessWriter>());
+
+        Assert.True(await writer.ApplyAsync(carol, [], ["alice"], filtering: false));
+        Assert.Equal(["Horror"], carol.GetPreference(PreferenceKind.BlockedTags));
+    }
+}
+
+[Collection("PluginInstance")]
+public sealed class NewUserAccessTests : IDisposable
+{
+    private readonly TempDirectory _directory = new();
+
+    public void Dispose() => _directory.Dispose();
+
+    [Fact]
+    public async Task ANewUser_IsFilteredAtOnce_FromWhatTheLastSynchronizationKnew()
+    {
+        PluginTestHost.WithConfiguration(new PluginConfiguration());
+        var store = new SyncStateStore(new PluginPaths(_directory.Path), new ListLogger<SyncStateStore>());
+        var state = store.Load();
+        state.MultiUser = true;
+        state.Accounts = [new AccountRecord { Uid = "alice", Name = "alice" }];
+        state.Items["u1"] = new ItemRecord { ItemId = Guid.NewGuid(), Owner = "alice" };
+        store.Save(state);
+        var userManager = Substitute.For<IUserManager>();
+        var dave = new User("dave", "Default", "Default");
+
+        await new NewUserAccess(new AccessWriter(userManager, new ListLogger<AccessWriter>()), store).OnEvent(new UserCreatedEventArgs(dave));
+
+        Assert.Equal(["ytdl-material:alice"], dave.GetPreference(PreferenceKind.BlockedTags));
+    }
+}
+
+[Collection("PluginInstance")]
+public sealed class SchedulingTests : IDisposable
+{
+    private readonly TempDirectory _directory = new();
+
+    public void Dispose() => _directory.Dispose();
+
+    [Fact]
+    public void Triggers_RunAtStartupAndEveryInterval()
+    {
+        var triggers = SynchronizeTask.TriggersFor(TimeSpan.FromMinutes(45));
+
+        Assert.Equal(TaskTriggerInfoType.StartupTrigger, triggers[0].Type);
+        Assert.Equal(TimeSpan.FromMinutes(45).Ticks, triggers[1].IntervalTicks);
+    }
+
+    [Fact]
+    public void TheTask_DescribesItself()
+    {
+        PluginTestHost.WithConfiguration(new PluginConfiguration { SyncIntervalMinutes = 30 });
+        var task = new SynchronizeTask(null!);
+
+        Assert.Equal("Synchronize ytdl-material", task.Name);
+        Assert.Equal(SynchronizeTask.TaskKey, task.Key);
+        Assert.Equal(TimeSpan.FromMinutes(30).Ticks, task.GetDefaultTriggers().Last().IntervalTicks);
+    }
+
+    [Fact]
+    public void SavedSettings_SetTheIntervalAndQueueASynchronization()
+    {
+        PluginTestHost.WithConfiguration(new PluginConfiguration());
+        var worker = Substitute.For<IScheduledTaskWorker>();
+        worker.ScheduledTask.Returns(new SynchronizeTask(null!));
+        worker.Triggers.Returns(SynchronizeTask.TriggersFor(TimeSpan.FromMinutes(60)));
+        var taskManager = Substitute.For<ITaskManager>();
+        taskManager.ScheduledTasks.Returns([worker]);
+        var paths = new PluginPaths(_directory.Path);
+        using var scheduler = new SyncScheduler(taskManager, Substitute.For<ILibraryManager>(), new SyncStateStore(paths, new ListLogger<SyncStateStore>()), null!, paths, new ListLogger<SyncScheduler>());
+
+        scheduler.Apply(new PluginConfiguration { SyncIntervalMinutes = 15 });
+
+        worker.Received().Triggers = Arg.Is<IReadOnlyList<TaskTriggerInfo>>(triggers => triggers.Any(trigger => trigger.IntervalTicks == TimeSpan.FromMinutes(15).Ticks));
+        taskManager.Received(1).QueueIfNotRunning<SynchronizeTask>();
+    }
+}
+
+public class SmallPiecesTests
+{
+    [Fact]
+    public void SourceLinks_OnlyWebAddresses()
+    {
+        var provider = new SourceUrlProvider();
+        var video = new Video { ProviderIds = new Dictionary<string, string> { [ItemWriter.SourceUrlProvider] = "https://www.youtube.com/watch?v=abc" } };
+        var hostile = new Video { ProviderIds = new Dictionary<string, string> { [ItemWriter.SourceUrlProvider] = "javascript:alert(1)" } };
+
+        Assert.Equal(["https://www.youtube.com/watch?v=abc"], provider.GetExternalUrls(video));
+        Assert.Empty(provider.GetExternalUrls(hostile));
+        Assert.Empty(provider.GetExternalUrls(new Video()));
+    }
+
+    [Fact]
+    public async Task Renaming_ReportsItselfUnavailableOutsideJellyfin()
+    {
+        // The test process has no Jellyfin.Api assembly, which stands for a Jellyfin that moved it.
+        var problem = await new LibraryRenamer(Substitute.For<IServiceProvider>(), new ListLogger<LibraryRenamer>()).RenameAsync("YouTube", "Clips");
+
+        Assert.Contains("Dashboard", problem, StringComparison.Ordinal);
+    }
+}
+
+[Collection("PluginInstance")]
+public sealed class SelfHealTests : IDisposable
+{
+    private readonly TempDirectory _directory = new();
+    private readonly ITaskManager _taskManager = Substitute.For<ITaskManager>();
+    private readonly ILibraryManager _libraryManager = Substitute.For<ILibraryManager>();
+    private readonly PluginPaths _paths;
+    private readonly SyncStateStore _store;
+    private readonly Guid _itemId = Guid.NewGuid();
+
+    public SelfHealTests()
+    {
+        PluginTestHost.WithConfiguration(new PluginConfiguration());
+        _paths = new PluginPaths(_directory.Path);
+        _store = new SyncStateStore(_paths, new ListLogger<SyncStateStore>());
+        var state = _store.Load();
+        state.Items["u1"] = new ItemRecord { ItemId = _itemId };
+        _store.Save(state);
+        _taskManager.ScheduledTasks.Returns([]);
+    }
+
+    public void Dispose() => _directory.Dispose();
+
+    private SyncScheduler Scheduler()
+    {
+        var synchronizer = Substitute.For<Synchronizer>(null!, null!, null!, null!, null!, null!, null!, null!, null!, new ListLogger<Synchronizer>());
+        return new SyncScheduler(_taskManager, _libraryManager, _store, synchronizer, _paths, new ListLogger<SyncScheduler>(), TimeSpan.FromMilliseconds(20));
+    }
+
+    [Fact]
+    public async Task AnItemRemovedOutsideASynchronization_QueuesOne()
+    {
+        using var scheduler = Scheduler();
+        await scheduler.StartAsync(CancellationToken.None);
+
+        _libraryManager.ItemRemoved += Raise.Event<EventHandler<ItemChangeEventArgs>>(null, new ItemChangeEventArgs { Item = new Video { Id = _itemId } });
+        await Task.Delay(500);
+
+        _taskManager.Received(1).QueueIfNotRunning<SynchronizeTask>();
+        await scheduler.StopAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task OtherRemovals_AreIgnored()
+    {
+        using var scheduler = Scheduler();
+        await scheduler.StartAsync(CancellationToken.None);
+
+        _libraryManager.ItemRemoved += Raise.Event<EventHandler<ItemChangeEventArgs>>(null, new ItemChangeEventArgs { Item = new Video { Id = Guid.NewGuid() } });
+        await Task.Delay(300);
+
+        _taskManager.DidNotReceive().QueueIfNotRunning<SynchronizeTask>();
+        await scheduler.StopAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task TheLibraryComingBackRenamed_QueuesOne()
+    {
+        using var scheduler = Scheduler();
+        await scheduler.StartAsync(CancellationToken.None);
+        var renamed = new CollectionFolder { Id = Guid.NewGuid(), Path = "/config/root/default/Clips", PhysicalLocationsList = [_paths.LibraryFolder] };
+
+        _libraryManager.ItemAdded += Raise.Event<EventHandler<ItemChangeEventArgs>>(null, new ItemChangeEventArgs { Item = renamed });
+        await Task.Delay(500);
+
+        _taskManager.Received(1).QueueIfNotRunning<SynchronizeTask>();
+        await scheduler.StopAsync(CancellationToken.None);
+    }
+}

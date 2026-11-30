@@ -1,0 +1,236 @@
+import { expect, test } from '@playwright/test';
+import { api, clearYtdlLog, mutate, playlists, raw, session, settings, signInToWeb, stack, sync, video, videos, ytdlLog } from './harness/session.mjs';
+
+// alice's own videos, and bob's, which bob shares with everyone. The audio-only file is not
+// imported by default.
+const ALICE = ['Alice HEVC', 'Alice channel one', 'Alice channel two', 'Alice short', 'Alice standalone'];
+const BOB = ['Bob playlist one', 'Bob standalone'];
+
+// A client that plays H.264 and AAC in MP4 and nothing else.
+const H264_ONLY = {
+    MaxStreamingBitrate: 120000000,
+    DirectPlayProfiles: [{ Container: 'mp4', Type: 'Video', VideoCodec: 'h264', AudioCodec: 'aac' }],
+    TranscodingProfiles: [{ Container: 'ts', Type: 'Video', VideoCodec: 'h264', AudioCodec: 'aac', Protocol: 'hls', Context: 'Streaming' }],
+    CodecProfiles: [],
+    SubtitleProfiles: []
+};
+
+test('the library is a tile under My Media', async ({ page }) => {
+    await signInToWeb(page, 'alice');
+
+    const myMedia = page.locator('.verticalSection').filter({ has: page.locator('.sectionTitle', { hasText: 'My Media' }) });
+    await expect(myMedia.locator('.card').filter({ hasText: 'YouTube' })).toBeVisible();
+
+    if (process.env.DOCS_SCREENSHOTS) {
+        await page.waitForTimeout(1500);
+        await page.screenshot({ path: `${process.env.DOCS_SCREENSHOTS}/my-media.jpg`, quality: 85 });
+        await myMedia.locator('.card').filter({ hasText: 'YouTube' }).click();
+        await expect(page.locator('.card').filter({ hasText: 'Alice standalone' }).first()).toBeVisible();
+        await page.waitForTimeout(1500);
+        await page.screenshot({ path: `${process.env.DOCS_SCREENSHOTS}/library.jpg`, quality: 85 });
+    }
+});
+
+test('each user sees only what their ytdl-material account can', async () => {
+    const names = async user => (await videos(await session(user))).map(item => item.Name).sort();
+
+    expect(await names('alice')).toEqual([...ALICE, ...BOB].sort());
+    expect(await names('bob')).toEqual(BOB);
+    expect(await names('carol')).toEqual([]);
+    expect(await names('admin')).toEqual([]);
+});
+
+test('items carry ytdl-material\'s metadata, and keep their thumbnail\'s shape', async () => {
+    const alice = await session('alice');
+    const item = await video(alice, 'Alice standalone');
+
+    expect(item.Tags).toEqual(['ytdl-material:alice']);
+    expect(item.Genres).toEqual(['Science']);
+    expect(item.Studios.map(studio => studio.Name)).toEqual(['Harness Channel']);
+    expect(item.Chapters.map(chapter => chapter.Name)).toEqual(['Intro', 'Main part']);
+    expect(item.PrimaryImageAspectRatio).toBeCloseTo(16 / 9, 2);
+    expect(item.ExternalUrls).toContainEqual({ Name: 'Source', Url: expect.stringContaining('youtube.com/watch') });
+    expect(item.ProviderIds.YtdlMaterial).toBe('alice-standalone');
+});
+
+test('a user who may not see an item cannot reach it by id', async () => {
+    const alice = await session('alice');
+    const id = (await video(alice, 'Alice standalone')).Id;
+    const bob = await session('bob');
+
+    for (const path of [`/Items/${id}?userId=${bob.id}`, `/Items/${id}/PlaybackInfo?userId=${bob.id}`, `/Videos/${id}/stream?static=true`]) {
+        expect((await raw(bob, 'GET', path)).status, path).toBe(404);
+    }
+});
+
+test('playlists keep ytdl-material\'s order, and shared ones are named for their owner', async () => {
+    expect(await playlists(await session('alice'))).toEqual({
+        'Alice Channel': ['Alice channel two', 'Alice channel one'],
+        'Alice Mix': ['Alice channel two', 'Alice HEVC', 'Alice standalone'],
+        'Bob Playlist (bob)': ['Bob playlist one']
+    });
+    expect(Object.keys(await playlists(await session('bob')))).toEqual(['Bob Playlist (bob)']);
+});
+
+test('native search finds the library\'s videos, for those who may see them', async () => {
+    const search = async (user, term) => {
+        const who = await session(user);
+        const result = await api(who, 'GET', `/Items?userId=${who.id}&Recursive=true&searchTerm=${term}&mediaTypes=Video&excludeItemTypes=Movie,Episode,TvChannel`);
+        return result.Items.map(item => item.Name).sort();
+    };
+
+    expect(await search('alice', 'standalone')).toEqual(['Alice standalone', 'Bob standalone']);
+    expect(await search('bob', 'Alice')).toEqual([]);
+});
+
+test('videos stream through Jellyfin, and clients never see ytdl-material', async () => {
+    const alice = await session('alice');
+    const item = await video(alice, 'Alice standalone');
+    await clearYtdlLog();
+
+    const info = await api(alice, 'POST', `/Items/${item.Id}/PlaybackInfo?userId=${alice.id}`, {});
+    const source = info.MediaSources[0];
+    expect(source.Path).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/Plugins\/YtdlMaterial\/Stream\//);
+    expect(JSON.stringify(info)).not.toContain('ytdl:17442');
+    expect(JSON.stringify(info)).not.toContain('ytdl_admin');
+    expect(source.MediaStreams.map(stream => stream.Codec)).toEqual(['h264', 'aac']);
+
+    const whole = await raw(alice, 'GET', `/Videos/${item.Id}/stream.mp4?static=true&mediaSourceId=${source.Id}`);
+    expect(whole.status).toBe(200);
+    expect(Buffer.from(await whole.arrayBuffer()).subarray(4, 8).toString()).toBe('ftyp');
+
+    const part = await raw(alice, 'GET', `/Videos/${item.Id}/stream.mp4?static=true&mediaSourceId=${source.Id}`, { headers: { Range: 'bytes=100-199' } });
+    expect(part.status).toBe(206);
+    expect((await part.arrayBuffer()).byteLength).toBe(100);
+
+    const log = await ytdlLog();
+    const streams = log.filter(entry => entry.path === '/api/stream');
+    expect(streams.length).toBeGreaterThan(0);
+    expect(streams.every(entry => entry.auth && entry.query.includes('library=alice'))).toBe(true);
+    expect(log.some(entry => entry.forwardedFor)).toBe(false);
+});
+
+test('a client that cannot play a video gets ytdl-material\'s copy, once it is ready', async () => {
+    const alice = await session('alice');
+    const item = await video(alice, 'Alice HEVC');
+
+    const info = await api(alice, 'POST', `/Items/${item.Id}/PlaybackInfo?userId=${alice.id}`, { DeviceProfile: H264_ONLY });
+
+    expect(info.ErrorCode ?? null).toBeNull();
+    const [first, original] = info.MediaSources;
+    expect(first.Name).toBe('H.264 (ytdl-material)');
+    expect(first.SupportsDirectPlay).toBe(true);
+    expect(original.Id).toBe(item.Id);
+    expect(original.SupportsDirectPlay || original.SupportsDirectStream || original.SupportsTranscoding).toBe(false);
+
+    const log = await ytdlLog();
+    const checks = log.filter(entry => entry.method === 'HEAD' && entry.query.includes('playback_token'));
+    expect(checks.length).toBeGreaterThanOrEqual(3);
+
+    const copy = await raw(alice, 'GET', `/Videos/${item.Id}/stream.mp4?static=true&mediaSourceId=${first.Id}`);
+    expect(copy.status).toBe(200);
+    expect(Buffer.from(await copy.arrayBuffer()).subarray(4, 8).toString()).toBe('ftyp');
+});
+
+test('Jellyfin transcoding is refused while it is off', async () => {
+    const alice = await session('alice');
+    const item = await video(alice, 'Alice HEVC');
+
+    expect((await raw(alice, 'GET', `/Videos/${item.Id}/master.m3u8?mediaSourceId=${item.Id}`)).status).toBe(403);
+    expect((await raw(alice, 'GET', `/Videos/${item.Id}/stream.mp4?mediaSourceId=${item.Id}`)).status).toBe(403);
+    expect((await raw(alice, 'GET', `/Videos/${item.Id}/stream.mkv?static=true&mediaSourceId=${item.Id}`)).status).toBe(200);
+});
+
+test('an unchanged library costs one request', async () => {
+    await clearYtdlLog();
+
+    const { result } = await sync();
+
+    expect(result.Status).toBe('Completed');
+    expect((await ytdlLog()).map(entry => entry.path)).toEqual(['/api/getLibraryHash']);
+});
+
+test('renaming the library keeps every item, its id and its watch state', async () => {
+    const alice = await session('alice');
+    const before = await video(alice, 'Alice standalone');
+    await api(alice, 'POST', `/UserPlayedItems/${before.Id}?userId=${alice.id}`);
+    await api(alice, 'POST', `/UserFavoriteItems/${before.Id}?userId=${alice.id}`);
+
+    await settings({ LibraryName: 'Clips' });
+    const { result } = await sync();
+    expect(result.Status).toBe('Completed');
+
+    const after = await video(await session('alice'), 'Alice standalone');
+    expect(after.Id).toBe(before.Id);
+    expect(after.UserData.Played).toBe(true);
+    expect(after.UserData.IsFavorite).toBe(true);
+
+    const admin = await session('admin');
+    expect((await api(admin, 'GET', '/Library/VirtualFolders')).map(library => library.Name)).toEqual(['Clips']);
+
+    // The old library must be gone from what users see, not only from the dashboard.
+    const viewer = await session('alice');
+    const views = await api(viewer, 'GET', `/UserViews?userId=${viewer.id}`);
+    expect(views.Items.filter(view => view.CollectionType === 'homevideos').map(view => view.Name)).toEqual(['Clips']);
+});
+
+test('a library scan leaves the items where they are', async () => {
+    const admin = await session('admin');
+    await api(admin, 'POST', '/Library/Refresh');
+    await expect.poll(async () => (await api(admin, 'GET', '/ScheduledTasks?isHidden=false')).find(task => task.Key === 'RefreshLibrary')?.State, { timeout: 60_000 }).toBe('Idle');
+
+    expect((await videos(await session('alice'))).length).toBe(ALICE.length + BOB.length);
+});
+
+test('what ytdl-material removes leaves the library and its playlists', async () => {
+    await mutate({ removeFile: 'alice-channel-1' });
+    await sync();
+
+    expect(await video(await session('alice'), 'Alice channel one')).toBeUndefined();
+    expect((await playlists(await session('alice')))['Alice Channel']).toEqual(['Alice channel two']);
+    expect((await ytdlLog()).some(entry => /delete/i.test(entry.path))).toBe(false);
+});
+
+test('a playlist removed upstream goes, and its videos stay', async () => {
+    await mutate({ removePlaylist: 'alice-mix' });
+    await sync();
+
+    const alice = await session('alice');
+    expect(Object.keys(await playlists(alice))).not.toContain('Alice Mix');
+    expect(await video(alice, 'Alice HEVC')).toBeDefined();
+});
+
+test('sharing changes who sees what', async () => {
+    await mutate({ share: { uid: 'bob', shared: false } });
+    await mutate({ share: { uid: 'alice', shared: true } });
+    await sync();
+
+    const names = async user => (await videos(await session(user))).map(item => item.Name).sort();
+    const alice = ['Alice HEVC', 'Alice channel two', 'Alice short', 'Alice standalone'];
+    expect(await names('alice')).toEqual(alice);
+    expect(await names('bob')).toEqual([...alice, ...BOB].sort());
+});
+
+test('a new Jellyfin user sees nothing until they have an account', async () => {
+    const admin = await session('admin');
+    await api(admin, 'POST', '/Users/New', { Name: 'dave', Password: 'dave-harness-pw' });
+    const { base } = stack();
+    const dave = await (await import('./harness/stack.mjs')).signInAs(base, { name: 'dave', password: 'dave-harness-pw' });
+
+    expect(await videos(dave)).toEqual([]);
+});
+
+test('switching Shorts off removes them', async () => {
+    await settings({ ImportShorts: false });
+    await sync();
+
+    expect(await video(await session('alice'), 'Alice short')).toBeUndefined();
+});
+
+test('an empty catalog removes nothing', async () => {
+    await mutate({ emptyEverything: true });
+    const { status } = await sync();
+
+    expect(status.warnings.join(' ')).toContain('reported no files at all');
+    expect((await videos(await session('bob'))).length).toBeGreaterThan(0);
+});

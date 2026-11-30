@@ -1,0 +1,268 @@
+# Design
+
+## Responsibilities
+
+```text
+ytdl-material   owns the media, its metadata, its accounts, and who may see what
+Jellyfin        owns the library views, playback, watch state, and its own users
+this plugin     mirrors the first into the second, and streams between them
+```
+
+Nothing flows back. The plugin never writes to ytdl-material: it reads the catalog, thumbnails and
+streams, and asks for playback links. Deleting, renaming or uninstalling anything in Jellyfin
+leaves ytdl-material exactly as it was.
+
+## The library
+
+### Items are made by the plugin, not found by a scan
+
+The obvious design, a folder of `.strm` files that Jellyfin scans, does not survive the
+requirement that clients never reach ytdl-material. A `.strm` item's media source is remote, and
+jellyfin-web's `supportsDirectPlay` plays a remote HTTP source straight from its URL
+(`playbackmanager.js`, `isHostReachable` returns true for any `IsRemote` source). Whatever URL
+the `.strm` holds is fetched by the browser itself.
+
+So the plugin creates the items. Each is a `Video` (or an `Audio`, when audio-only import is on)
+whose path is a signed link to the plugin's own endpoint on Jellyfin's loopback address (see
+[Playback](#playback)). Jellyfin treats a non-file path as a remote location, and that is what
+makes this work:
+
+- A library scan never removes such an item. `Folder.ValidateChildrenInternal2` only deletes a
+  missing child when `item.IsFileProtocol`.
+- A scan never probes one. `ProbeProvider` skips non-file items unless remote probing is asked
+  for, which only playback does.
+- Jellyfin cannot delete one either: `BaseItem.CanDelete` is false for non-file items, so no user
+  can delete a video from Jellyfin, and nothing anywhere is deleted with it.
+
+An item's id derives from its ytdl-material file id (`GetNewItemId("ytdl-material:file:" + uid)`).
+The same file is always the same item: a playlist entry, a resume position or a favorite keeps
+pointing at it across synchronizations, restarts and renames, and after the item is removed and
+made again. Jellyfin keeps a removed item's user data under a placeholder and reattaches it by
+key when an item with the same key is saved, and an item's key is its id, so watch state comes
+back with it.
+
+Items made outside a scan must set what a scan would have set. `PresentationUniqueKey` is the
+one that matters: Jellyfin's queries collapse items that share it, and an item saved without one
+shares `NULL` with every other such item, so all but one vanish from every list.
+
+### The folder
+
+The library points at `<data>/ytdl-material/library`, and items are children of the folder item
+Jellyfin makes for that path, not of the library itself. A library's id derives from its folder
+under `root/default`, which a rename moves; the plugin's folder never moves, so nothing filed
+under it changes when the library is renamed. The library is found by that folder too, never by
+name, so a rename made in the dashboard is followed rather than undone.
+
+Jellyfin skips a library whose folder is empty (`IsLibraryFolderAccessible`), taking it for an
+unmounted drive. The folder holds one hidden file, `.ytdl-material`, which Jellyfin's ignore
+rules never import. Thumbnails live in `<data>/ytdl-material/images`, outside the library's folder,
+so a scan cannot import one as a photo.
+
+### Its type and options
+
+It is a Home Videos library. Its page lays videos out by their thumbnails' own shape, search
+lists its items under Videos (`useVideoSearch`), and nothing treats them as movies with posters.
+Every metadata and image fetcher is off for `Video` and `Audio`, so ytdl-material is the only
+source of metadata; trickplay, chapter-image extraction, real-time monitoring, local metadata
+saving and subtitle downloads are off, because each would read every video in full or write next
+to files that do not exist. jellyfin-web draws a Home Videos library's "Recently Added" row with
+square cards; its own page keeps each thumbnail's shape.
+
+### Renaming
+
+Jellyfin has no rename on its library manager. The dashboard's action moves the library's folder
+and rewrites every user's library preferences (access, home order, exclusions) from the old id to
+the new one. The plugin runs that same action (`LibraryRenamer`), reached by name because
+Jellyfin's API assembly is not a package; if a future Jellyfin moves it, renaming reports itself
+unavailable and the dashboard can still do it.
+
+Jellyfin then replaces the old library with the new one, and deleting the old library's row takes
+everything filed under it along: on 12.2 everything with it as an ancestor, on 12.4 its owned
+items and children. File-based items come back with the next scan; the plugin's items are put back
+by the synchronization that renamed the library, which validates the library folders itself,
+twice (the first pass removes the old library from the database, the second from the list
+Jellyfin keeps in memory, which home screens are built from), before writing any item. A rename
+in the dashboard is noticed by the new library's arrival and heals the same way, shortly after.
+
+## Synchronization
+
+One scheduled task, **Synchronize ytdl-material**, at startup and every configured interval;
+saving the settings rewrites its interval and runs it. It does everything: items, thumbnails,
+chapters, playlists, access, and removals.
+
+1. Ask for the library hash, before anything else, so a change made while the catalog is read
+   leaves the hash stale and is picked up next time rather than lost.
+2. Make sure the library exists, under the configured name.
+3. If the hash and everything outside the catalog that decides the library (the server, the key,
+   the settings) are what they were after the last complete synchronization, and every item and
+   playlist is still in Jellyfin's database, stop: update access for users created since, and
+   nothing else. That is one request to ytdl-material.
+4. Otherwise read the whole catalog: every account's files (in pages of 250, ordered by uid, and
+   only accepted when the pages add up to the count ytdl-material reported), playlists and
+   subscriptions.
+5. Write every imported file's item, skipping those whose metadata hash did not change.
+6. Remove items for files that are gone (when deletions are synchronized) or no longer imported
+   (always).
+7. Write playlists, remove those whose source is gone.
+8. Update every user's access.
+
+The rules that keep it safe:
+
+- A catalog is either read in full or not at all. Any failure, for any account, stops the
+  synchronization before anything changes; the error is shown on the settings page and the
+  library is left as it was.
+- A catalog with no files at all, while the library has items, removes nothing. That is far more
+  often a wrong address or an empty test server than an emptied library.
+- One bad record never takes the rest with it: its item is kept, a warning is shown, and the next
+  synchronization reads the catalog again.
+- Whether an item exists is asked of Jellyfin's database, never its in-memory cache, which keeps
+  items it has deleted.
+- An item removed by anything but a synchronization queues one, shortly after, which puts it back.
+
+State lives in `<data>/ytdl-material/state.json`, written to a temporary file and renamed. Losing it
+costs a full synchronization and nothing else: items are found again by their ids.
+
+### What is imported
+
+| Setting | Files | Playlist |
+| --- | --- | --- |
+| Import standalone videos | files with no subscription, or whose subscription was removed | none |
+| Import channels | files of channel subscriptions | one per channel, newest first |
+| Import subscriptions | files of playlist subscriptions | one per subscription, in download order |
+| Import playlists | files in ytdl-material playlists | one per playlist, in its order, duplicates kept |
+
+A file is imported when any enabled source includes it, and is one item however many playlists
+hold it. Audio-only files and Shorts are left out everywhere unless their settings are on. A file
+is a Short when its record says so (`is_short`, or yt-dlp's `media_type`), and otherwise when it is
+a YouTube video from a Shorts address or a minute long or less.
+
+| ytdl-material | Jellyfin |
+| --- | --- |
+| file uid | item id, and the `YtdlMaterial` provider id |
+| title, description | name, overview |
+| upload date | premiere date and year |
+| download date (`registered`) | date added |
+| uploader | studio, and artist for audio |
+| duration | runtime |
+| category, source categories | genres |
+| source tags | tags, after the owner tag |
+| chapters | chapters |
+| thumbnail | primary image, at its own size |
+| original URL | the **Source** external link |
+| container | container |
+
+Codecs and resolution come from Jellyfin's own probe, on first playback, through the stream
+endpoint: more exact than anything recorded, and it decides direct play. That probe replaces an
+item's chapters with the container's; a synchronization gives ytdl-material's back to any item
+left with none.
+
+## Access
+
+With **Filter content by user** on and ytdl-material in multi-user mode:
+
+- every item carries the tag `ytdl-material:<owner uid>`;
+- a Jellyfin user is matched to the ytdl-material account with the same user name, ignoring case,
+  falling back to the account id; a name two accounts could claim matches neither;
+- a matched user sees their own account's files and those of every account that shares its
+  library; an unmatched user, administrators included, sees nothing;
+- each user's **blocked tags** hold the owner tags of every account they may not see.
+
+Jellyfin enforces blocked tags itself, in browsing, search, recommendations, latest and resume
+rows, playlists, and on every endpoint that takes an item id with a user
+(`GetItemById(id, user)`). Its streaming endpoints do not ask who is streaming, so a global MVC
+filter (`ItemAccessFilter`) asks for them: a signed-in user who may not see one of the plugin's
+items gets the same 404 as for an item that does not exist, on any route with an `itemId`.
+Jellyfin's image endpoints take no user, for any library, and are left as they are.
+
+Only the plugin's own tags are ever added to or removed from a user's blocked tags; the
+administrator's stay as they are. Users created between synchronizations are filtered the moment
+they are created. Turning filtering off takes the plugin's tags out again.
+
+Playlists follow the same rule. With filtering, a playlist belongs to its account's Jellyfin user,
+is private, and is shared read-only with the users who may see that account; an account with no
+Jellyfin user gets no playlist. Without filtering, playlists are public and owned by the first
+administrator. A playlist other users see is named for its owner, `Mix (bob)`, so two accounts'
+playlists of one name can be told apart.
+
+In single-user mode ytdl-material has no accounts, so there is nothing to filter by, and every
+Jellyfin user sees the whole library.
+
+## Playback
+
+### The stream endpoint
+
+`GET|HEAD /Plugins/YtdlMaterial/Stream/{uid}?variant=original|compatible&sig=...`
+
+Every item's path, and the copy source's, is a link to this endpoint on
+`http://127.0.0.1:<port><base>`. It answers only when:
+
+- the caller is on a loopback address, with none of `X-Forwarded-For`, `Forwarded`,
+  `X-Real-IP` and the like, which a reverse proxy on the same machine would add;
+- the link carries the plugin's HMAC-SHA256 signature for that file and variant, made with a key
+  generated on first use and kept in `<data>/ytdl-material/stream.key`, outside the configuration
+  Jellyfin serves;
+- the file is one the plugin imported, and the integration is on.
+
+Anything else gets 404. The original streams from `/api/stream?uid=..&library=<owner>` with the
+admin key, which ytdl-material treats as that owner's account; the copy streams through a
+playback link, a credential for that one file. Range and HEAD pass through, and an upstream error
+page never does.
+
+Jellyfin is the only caller. jellyfin-web never direct-plays a `127.0.0.1` source from another
+machine (`isHostReachable`), so it plays through Jellyfin's `/Videos/{id}/stream?static=true`,
+which proxies the link (`GetStaticRemoteStreamResult`); Jellyfin's probe and, when allowed, its
+transcoder read the link the same way. A client sees a loopback address in the source's path and
+nothing else: never ytdl-material's address, never the key.
+
+### Choosing what plays
+
+| Condition | What happens |
+| --- | --- |
+| The original plays on the client | it is offered alone, and streams as it is |
+| It does not, and the copy would | the copy is made first, then offered first |
+| ytdl-material answers 503 while making it | wait the `Retry-After` it gives, 1 to 10 seconds, up to the preparation timeout |
+| A copy was made before | it is ready at once |
+| The copy fails or times out | Jellyfin transcodes the original, if allowed |
+| Nothing is left | Jellyfin's own "no compatible stream" error |
+
+Jellyfin already weighs every media source against the client's description of what it plays.
+`CompatibleSourceProvider` adds ytdl-material's copy as a second source, described rather than
+probed: 8-bit H.264 and AAC in an MP4, at the original's size, which is always what ytdl-material
+makes. `PlaybackInfoFilter` acts on the playback info answer after Jellyfin's evaluation, so it
+knows whether the client can play each source directly. When the original cannot play and the
+copy can, it asks ytdl-material for the copy and waits for it before answering, so the client is
+handed a copy that plays rather than a stream that hangs. It then puts the copy first and marks
+the original not transcodable: jellyfin-web prefers the played item's own source whenever that
+source can be transcoded (`getOptimalMediaSource`), and would otherwise transcode the original
+rather than play the copy.
+
+With **Allow Jellyfin transcoding** off, no source of these items offers transcoding, so no client
+asks for it, and `ItemAccessFilter` refuses Jellyfin's HLS and non-static stream endpoints for
+these items anyway. Static streams are always allowed. Detecting a failed playback is up to the
+client and rarely reaches the server, so the decision is made before playback, from what the
+client says it plays.
+
+## Lifecycle
+
+| Event | Behavior |
+| --- | --- |
+| Integration switched off | no synchronization, no new playback; the library stays |
+| ytdl-material offline, key invalid | the synchronization fails and says why; the library stays |
+| Library renamed, here or in the dashboard | items keep their ids and watch state; the old library goes |
+| Media removed in ytdl-material | its item is removed (with deletions synchronized) |
+| Playlist removed in ytdl-material | the playlist is removed, its videos stay |
+| An item removed in Jellyfin | put back shortly after, with its id and watch state |
+| Settings changed | synchronized at once; files no longer imported are removed |
+| Plugin uninstalled | the library and its items stay, and stop playing; nothing in ytdl-material changes |
+
+## What ytdl-material could add
+
+These are generic, not Jellyfin-specific, and the plugin already uses or tolerates each:
+
+| Addition | Use |
+| --- | --- |
+| `GET /api/getLibraryHash` → `{hash}` | admin only; a hash of every account's files, playlists, subscriptions and sharing flags, excluding playback statistics. Used when present: a synchronization with nothing to do is one request |
+| `tags`, `categories`, `is_short` on file records | read when present |
+| subtitle tracks on file records | would become external subtitle streams |
+| `GET /api/getLibraryChanges?since=<hash>` | incremental catalog reads for very large libraries |
+| `POST /api/reportPlayback` | Jellyfin's watch state reported to the matching account |

@@ -1,0 +1,12 @@
+[
+  {
+    "category": "General",
+    "guid": "cc042ae4-6079-43ed-ba0c-5a6a4ac3306d",
+    "name": "ytdl-material",
+    "description": "Brings a ytdl-material library into Jellyfin as a library of its own, with its playlists, channels and subscriptions as playlists. Videos stream from ytdl-material through Jellyfin, which transcodes nothing by default: clients that cannot play a video get ytdl-material's H.264 copy instead. Each Jellyfin user sees only what their ytdl-material account can.",
+    "owner": "voc0der",
+    "overview": "Your ytdl-material library, inside Jellyfin",
+    "imageUrl": "https://raw.githubusercontent.com/voc0der/jellyfin-plugin-ytdl-material/main/icon.png",
+    "versions": []
+  }
+]
