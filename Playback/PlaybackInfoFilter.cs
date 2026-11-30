@@ -5,6 +5,7 @@ using Jellyfin.Plugin.YtdlMaterial.Sync;
 using Jellyfin.Plugin.YtdlMaterial.Ytdl;
 using MediaBrowser.Model.Dlna;
 using MediaBrowser.Model.Dto;
+using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.MediaInfo;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
@@ -123,7 +124,11 @@ internal sealed class PlaybackInfoFilter : IAsyncResultFilter
             return;
         }
 
-        if (copy is not null && PlaysDirectly(copy))
+        // A copy is only asked for when Jellyfin knows what the original is and found it
+        // unplayable. With no video stream known, its probe failed, and "cannot play" says
+        // nothing about the client: making ytdl-material transcode the whole file would be work
+        // for nothing, and the probe failing is the problem to report.
+        if (copy is not null && PlaysDirectly(copy) && (original is null || IsProbed(original)))
         {
             var prepared = await prepare().ConfigureAwait(false);
             if (prepared.Link is not null)
@@ -155,6 +160,9 @@ internal sealed class PlaybackInfoFilter : IAsyncResultFilter
     }
 
     private static bool PlaysDirectly(MediaSourceInfo source) => source.SupportsDirectPlay || source.SupportsDirectStream;
+
+    private static bool IsProbed(MediaSourceInfo source)
+        => source.MediaStreams?.Any(stream => stream.Type is MediaStreamType.Video or MediaStreamType.Audio) == true;
 
     private static void StripTranscoding(MediaSourceInfo source)
     {

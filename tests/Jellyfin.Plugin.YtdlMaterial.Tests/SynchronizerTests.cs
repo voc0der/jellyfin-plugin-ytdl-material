@@ -129,6 +129,19 @@ public sealed class SynchronizerTests : IDisposable
     }
 
     [Fact]
+    public async Task ANewStreamLinkBase_ReadsTheCatalogDespiteAnUnchangedHash()
+    {
+        // Every item's path is a stream link, so a new port or base URL must rewrite them all.
+        _items.LinkBase.Returns("http://127.0.0.1:8096");
+        await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
+        _items.LinkBase.Returns("http://127.0.0.1:8920/jellyfin");
+
+        var summary = await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
+
+        Assert.True(summary!.CatalogRead);
+    }
+
+    [Fact]
     public async Task AMissingItem_ReadsTheCatalogDespiteAnUnchangedHash()
     {
         await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);

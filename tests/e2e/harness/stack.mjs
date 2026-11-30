@@ -203,8 +203,12 @@ export async function startStack() {
     await dockerCopy(`${media}/.`, `${YTDL}:/media`);
     await docker('start', YTDL);
 
+    // A published server URL, as most servers behind a reverse proxy have. Jellyfin hands it
+    // out as its own address, so a stream link built from it would send Jellyfin's requests to
+    // itself through a proxy that is not there.
     await docker('create', '--name', JELLYFIN, '--network', NETWORK, '--network-alias', 'jellyfin',
-        '--publish', `${BIND}::8096`, '-e', 'TZ=UTC', JELLYFIN_IMAGE);
+        '--publish', `${BIND}::8096`, '-e', 'TZ=UTC', '-e', 'JELLYFIN_PublishedServerUrl=https://jellyfin.example.invalid',
+        JELLYFIN_IMAGE);
     await dockerCopy(plugins, `${JELLYFIN}:/config/`);
     await docker('start', JELLYFIN);
 

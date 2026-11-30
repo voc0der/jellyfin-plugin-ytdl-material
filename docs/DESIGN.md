@@ -194,7 +194,12 @@ Jellyfin user sees the whole library.
 `GET|HEAD /Plugins/YtdlMaterial/Stream/{uid}?variant=original|compatible&sig=...`
 
 Every item's path, and the copy source's, is a link to this endpoint on
-`http://127.0.0.1:<port><base>`. It answers only when:
+`http://127.0.0.1:<port><base>` (`[::1]` when Jellyfin has IPv4 off), put together from
+Jellyfin's HTTP port and base URL. It is not asked of Jellyfin's `GetApiUrlForLocalAccess`, which
+answers with the published server URL when one is set and with a LAN address otherwise: Jellyfin
+would then fetch its own streams through the reverse proxy, or from an address the endpoint does
+not answer. The base is part of what a synchronization compares before skipping the catalog, so
+a new port or base URL rewrites every item's link. The endpoint answers only when:
 
 - the caller is on a loopback address, with none of `X-Forwarded-For`, `Forwarded`,
   `X-Real-IP` and the like, which a reverse proxy on the same machine would add;

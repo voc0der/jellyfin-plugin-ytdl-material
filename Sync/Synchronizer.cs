@@ -170,13 +170,15 @@ public class Synchronizer
     /// </summary>
     /// <param name="connection">The server.</param>
     /// <param name="configuration">The settings.</param>
+    /// <param name="linkBase">The base of every item's stream link.</param>
     /// <returns>The hash.</returns>
-    internal static string InputsFingerprint(YtdlConnection connection, PluginConfiguration configuration)
+    internal static string InputsFingerprint(YtdlConnection connection, PluginConfiguration configuration, string linkBase)
     {
         var options = ImportOptions.From(configuration);
         var text = string.Join(
             '\n',
-            "v1",
+            "v2",
+            linkBase,
             connection.Fingerprint,
             options.ToString(),
             configuration.FilterContentByUser,
@@ -198,7 +200,7 @@ public class Synchronizer
     private async Task<SyncSummary> RunLockedAsync(PluginConfiguration configuration, SyncState state, IProgress<double> progress, CancellationToken cancellationToken)
     {
         var connection = YtdlConnection.Create(configuration.YtdlUrl, _secrets.ResolveApiKey(configuration));
-        var inputs = InputsFingerprint(connection, configuration);
+        var inputs = InputsFingerprint(connection, configuration, _items.LinkBase);
         var debug = configuration.DebugLogging;
 
         // Read before the catalog, so a change made while the catalog is read leaves the hash
