@@ -4,15 +4,11 @@ using System.Net.Security;
 namespace Jellyfin.Plugin.YtdlMaterial.Ytdl;
 
 /// <summary>
-/// Decides which HTTPS certificates are verified: all of them, except on private and loopback
-/// addresses, where self-signed certificates are normal.
+/// Applies the plugin's certificate policy to outbound ytdl-material HTTPS connections.
 /// </summary>
 /// <remarks>
-/// The same rule as Arr Calendar and Torrent Throttle. ytdl-material on a LAN or a Docker network
-/// commonly serves HTTPS with a self-signed certificate, so an address that is a private, loopback or
-/// link-local IP accepts any certificate. Redirects are refused, so requests never leave that
-/// address. Host names are always verified, because a name implies a certificate issued for it,
-/// and a name that resolves somewhere else would otherwise silently lose its protection.
+/// By default, only private, loopback and link-local IP literals accept untrusted certificates.
+/// Host names are verified even when they resolve to a private address.
 /// </remarks>
 internal static class LocalAddress
 {
@@ -27,6 +23,10 @@ internal static class LocalAddress
         IPNetwork.Parse("fc00::/7"),
         IPNetwork.Parse("fe80::/10")
     ];
+
+    /// <summary>Gets whether the Jellyfin server explicitly allows untrusted ytdl-material certificates.</summary>
+    internal static bool AllowUntrustedCertificates =>
+        string.Equals(Environment.GetEnvironmentVariable("JELLYFIN_ALLOW_UNTRUSTED_CERTIFICATES"), "true", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Gets a value indicating whether a URL names a private, loopback or link-local IP literal.
@@ -82,7 +82,7 @@ internal static class LocalAddress
         System.Security.Cryptography.X509Certificates.X509Chain? chain,
         SslPolicyErrors errors)
     {
-        if (errors == SslPolicyErrors.None)
+        if (AllowUntrustedCertificates || errors == SslPolicyErrors.None)
         {
             return true;
         }
