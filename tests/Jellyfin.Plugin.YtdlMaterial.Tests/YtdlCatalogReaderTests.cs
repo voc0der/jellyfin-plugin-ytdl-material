@@ -1,0 +1,149 @@
+using System.Net;
+using System.Text.Json;
+using Jellyfin.Plugin.YtdlMaterial.Ytdl;
+
+namespace Jellyfin.Plugin.YtdlMaterial.Tests;
+
+public class YtdlCatalogReaderTests
+{
+    private const string MultiUserConfig = "{\"success\":true,\"config_file\":{\"YtdlMaterial\":{\"Advanced\":{\"multi_user_mode\":true}}}}";
+    private const string SingleUserConfig = "{\"success\":true,\"config_file\":{\"YtdlMaterial\":{\"Advanced\":{\"multi_user_mode\":false}}}}";
+
+    private static string Files(IEnumerable<string> uids, string? owner, int count)
+        => JsonSerializer.Serialize(new { files = uids.Select(uid => new { uid, user_uid = owner, title = uid }), file_count = count });
+
+    private static FakeYtdlClient Server(string config, Func<string?, int, string> files)
+    {
+        var client = new FakeYtdlClient();
+        client.Json["GET config"] = (_, _) => FakeYtdlClient.Parse(config);
+        client.Json["GET versionInfo"] = (_, _) => FakeYtdlClient.Parse("{\"version_info\":{\"version\":\"1.3.7\"}}");
+        client.Json["POST getUsers"] = (_, _) => FakeYtdlClient.Parse("{\"users\":[{\"uid\":\"alice\",\"name\":\"alice\"},{\"uid\":\"bob\",\"name\":\"bob\",\"library_shared\":true}]}");
+        client.Json["POST getAllFiles"] = (library, body) => FakeYtdlClient.Parse(files(library, body.GetProperty("range")[0].GetInt32()));
+        client.Json["POST getPlaylists"] = (library, _) => FakeYtdlClient.Parse("{\"playlists\":[{\"id\":\"p-" + library + "\",\"name\":\"Mix\",\"uids\":[]}]}");
+        client.Json["POST getSubscriptions"] = (library, _) => FakeYtdlClient.Parse("{\"subscriptions\":[{\"id\":\"s-" + library + "\",\"name\":\"Chan\"}]}");
+        return client;
+    }
+
+    [Fact]
+    public async Task MultiUser_ReadsEveryAccountAsThatAccount()
+    {
+        var client = Server(MultiUserConfig, (library, _) => Files([library + "-1", library + "-2"], library, 2));
+        var reader = new YtdlCatalogReader(client, new ListLogger<YtdlCatalogReader>());
+
+        var catalog = await reader.ReadAsync(Connections.Default(), CancellationToken.None);
+
+        Assert.True(catalog.MultiUser);
+        Assert.Equal(["alice", "bob"], catalog.Users.Select(user => user.Uid));
+        Assert.Equal(["alice-1", "alice-2", "bob-1", "bob-2"], catalog.Files.Select(file => file.Uid).Order());
+        Assert.Equal(["p-alice", "p-bob"], catalog.Playlists.Select(playlist => playlist.Id));
+        Assert.Equal(["alice", "bob"], catalog.Subscriptions.Select(sub => sub.Owner));
+        Assert.All(client.Calls.Where(call => call.Path == "getAllFiles"), call => Assert.Contains(call.Library, new[] { "alice", "bob" }));
+    }
+
+    [Fact]
+    public async Task SingleUser_ReadsOneLibraryWithNoOwners()
+    {
+        var client = Server(SingleUserConfig, (_, _) => Files(["a"], "leftover-owner", 1));
+        var reader = new YtdlCatalogReader(client, new ListLogger<YtdlCatalogReader>());
+
+        var catalog = await reader.ReadAsync(Connections.Default(), CancellationToken.None);
+
+        Assert.False(catalog.MultiUser);
+        Assert.Empty(catalog.Users);
+        Assert.Null(Assert.Single(catalog.Files).Owner);
+        Assert.DoesNotContain(client.Calls, call => call.Path == "getUsers");
+        Assert.All(client.Calls, call => Assert.Null(call.Library));
+    }
+
+    [Fact]
+    public async Task Files_ArePagedUntilTheCountIsReached()
+    {
+        var all = Enumerable.Range(0, 600).Select(i => "f" + i.ToString("D4")).ToArray();
+        var client = Server(SingleUserConfig, (_, start) => Files(all.Skip(start).Take(YtdlCatalogReader.PageSize), null, all.Length));
+        var reader = new YtdlCatalogReader(client, new ListLogger<YtdlCatalogReader>());
+
+        var catalog = await reader.ReadAsync(Connections.Default(), CancellationToken.None);
+
+        Assert.Equal(600, catalog.Files.Count);
+        Assert.Equal(3, client.Calls.Count(call => call.Path == "getAllFiles"));
+        Assert.All(client.Calls.Where(call => call.Path == "getAllFiles"), call => Assert.Contains("\"by\":\"uid\"", call.Body, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ACountThatMovesDuringTheRead_IsReadAgain()
+    {
+        // The first read counts a file that was removed before its page was read; the second
+        // read finds the count and the pages agreeing.
+        var reads = 0;
+        var client = Server(SingleUserConfig, (_, _) => Files(["a", "b"], null, ++reads == 1 ? 3 : 2));
+        var reader = new YtdlCatalogReader(client, new ListLogger<YtdlCatalogReader>());
+
+        var catalog = await reader.ReadAsync(Connections.Default(), CancellationToken.None);
+
+        Assert.Equal(2, catalog.Files.Count);
+        Assert.Equal(2, reads);
+    }
+
+    [Fact]
+    public async Task ALibraryThatNeverHoldsStill_FailsRatherThanReturningPart()
+    {
+        var client = Server(SingleUserConfig, (_, _) => Files(["a"], null, 5));
+        var reader = new YtdlCatalogReader(client, new ListLogger<YtdlCatalogReader>());
+
+        var error = await Assert.ThrowsAsync<YtdlApiException>(() => reader.ReadAsync(Connections.Default(), CancellationToken.None));
+        Assert.Equal(HttpStatusCode.Conflict, error.StatusCode);
+    }
+
+    [Fact]
+    public async Task AnAnswerWithoutItsList_FailsRatherThanReadingAsEmpty()
+    {
+        var client = Server(MultiUserConfig, (library, _) => Files([library + "-1"], library, 1));
+        client.Json["POST getSubscriptions"] = (_, _) => FakeYtdlClient.Parse("{\"success\":false}");
+        var reader = new YtdlCatalogReader(client, new ListLogger<YtdlCatalogReader>());
+
+        await Assert.ThrowsAsync<YtdlApiException>(() => reader.ReadAsync(Connections.Default(), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task AFailureOnAnyAccount_FailsTheWholeRead()
+    {
+        var client = Server(MultiUserConfig, (library, _) => library == "bob"
+            ? throw new YtdlConnectionException("down", null)
+            : Files(["a"], library, 1));
+        var reader = new YtdlCatalogReader(client, new ListLogger<YtdlCatalogReader>());
+
+        await Assert.ThrowsAsync<YtdlConnectionException>(() => reader.ReadAsync(Connections.Default(), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ServerInfo_ProvesTheKeyIsTheAdminKey()
+    {
+        var client = Server(MultiUserConfig, (_, _) => Files([], null, 0));
+        client.Json["POST getUsers"] = (_, _) => throw new YtdlApiException(HttpStatusCode.Forbidden, "Administrator access required");
+        var reader = new YtdlCatalogReader(client, new ListLogger<YtdlCatalogReader>());
+
+        await Assert.ThrowsAsync<YtdlApiException>(() => reader.GetServerInfoAsync(Connections.Default(), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ServerInfo_ReadsVersionAndMode()
+    {
+        var reader = new YtdlCatalogReader(Server(SingleUserConfig, (_, _) => Files([], null, 0)), new ListLogger<YtdlCatalogReader>());
+
+        var info = await reader.GetServerInfoAsync(Connections.Default(), CancellationToken.None);
+
+        Assert.Equal(new YtdlServerInfo("1.3.7", false), info);
+    }
+
+    [Fact]
+    public async Task LibraryHash_IsNullOnServersWithoutIt()
+    {
+        var client = Server(SingleUserConfig, (_, _) => Files([], null, 0));
+        var reader = new YtdlCatalogReader(client, new ListLogger<YtdlCatalogReader>());
+
+        Assert.Null(await reader.GetLibraryHashAsync(Connections.Default(), CancellationToken.None));
+
+        client.Json["GET getLibraryHash"] = (_, _) => FakeYtdlClient.Parse("{\"hash\":\"abc\"}");
+        Assert.Equal("abc", await reader.GetLibraryHashAsync(Connections.Default(), CancellationToken.None));
+    }
+}

@@ -1,0 +1,81 @@
+using System.Net;
+using MediaBrowser.Controller;
+
+namespace Jellyfin.Plugin.YtdlMaterial.Playback;
+
+/// <summary>
+/// Builds the links the library's items play from.
+/// </summary>
+/// <remarks>
+/// Links point at this plugin's stream endpoint on Jellyfin's loopback HTTP address. Jellyfin
+/// itself is the only thing that ever requests them: it proxies the stream to clients through its
+/// own <c>/Videos/{id}/stream</c>, and probes and transcodes from them. jellyfin-web never plays a
+/// loopback address directly from another machine, so clients never need to reach ytdl-material,
+/// and never see where it is or the key that opens it.
+/// </remarks>
+public sealed class StreamLinks
+{
+    /// <summary>
+    /// The route of the stream endpoint, relative to Jellyfin's base URL.
+    /// </summary>
+    public const string Route = "Plugins/YtdlMaterial/Stream";
+
+    private readonly Func<string> _getBaseUrl;
+    private readonly StreamSigner _signer;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="StreamLinks"/> class.
+    /// </summary>
+    /// <param name="appHost">Jellyfin's application host, for its loopback address.</param>
+    /// <param name="signer">The link signer.</param>
+    public StreamLinks(IServerApplicationHost appHost, StreamSigner signer)
+        : this(() => appHost.GetApiUrlForLocalAccess(IPAddress.Loopback, allowHttps: false), signer)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="StreamLinks"/> class with a fixed base, for tests.
+    /// </summary>
+    /// <param name="getBaseUrl">Supplies Jellyfin's loopback base URL.</param>
+    /// <param name="signer">The link signer.</param>
+    internal StreamLinks(Func<string> getBaseUrl, StreamSigner signer)
+    {
+        _getBaseUrl = getBaseUrl;
+        _signer = signer;
+    }
+
+    /// <summary>
+    /// Builds a file's stream link.
+    /// </summary>
+    /// <param name="uid">The file's id.</param>
+    /// <param name="variant">What the link serves.</param>
+    /// <returns>The absolute link.</returns>
+    public string For(string uid, StreamVariant variant)
+    {
+        var baseUrl = _getBaseUrl().TrimEnd('/');
+        var kind = variant == StreamVariant.Compatible ? "compatible" : "original";
+        return baseUrl + "/" + Route + "/" + Uri.EscapeDataString(uid) + "?variant=" + kind + "&sig=" + _signer.Sign(variant, uid);
+    }
+
+    /// <summary>
+    /// Reads a variant named in a link.
+    /// </summary>
+    /// <param name="value">The <c>variant</c> query value.</param>
+    /// <param name="variant">The variant.</param>
+    /// <returns><c>true</c> when the value names one.</returns>
+    public static bool TryParseVariant(string? value, out StreamVariant variant)
+    {
+        switch (value)
+        {
+            case null or "" or "original":
+                variant = StreamVariant.Original;
+                return true;
+            case "compatible":
+                variant = StreamVariant.Compatible;
+                return true;
+            default:
+                variant = StreamVariant.Original;
+                return false;
+        }
+    }
+}

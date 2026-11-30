@@ -1,0 +1,90 @@
+name: Library
+
+# Drives the plugin in a real Jellyfin, with this commit's build, against a stand-in ytdl-material
+# that answers the way ytdl-material does in multi-user mode. It checks that the library appears
+# under My Media, that each user sees only what their ytdl-material account can, that videos
+# stream through Jellyfin without a client ever seeing ytdl-material, that a client that cannot
+# play a video gets ytdl-material's copy, and that renames, scans, removals and an empty catalog
+# never cost an item or its watch state. A plugin that gets any of that wrong builds, loads and
+# passes every unit test, so nothing else here would notice.
+
+on:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - '**.cs'
+      - '*.csproj'
+      - 'Configuration/**'
+      - 'tests/e2e/**'
+      - '.github/workflows/e2e.yml'
+  push:
+    branches: [ main ]
+    paths:
+      - '**.cs'
+      - '*.csproj'
+      - 'Configuration/**'
+      - 'tests/e2e/**'
+      - '.github/workflows/e2e.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  harness:
+    runs-on: ubuntu-latest
+
+    # Locally the suite takes under a minute once the images are cached; CI adds installing the
+    # browser and pulling both images. The bound is for a server that never comes up.
+    timeout-minutes: 25
+
+    defaults:
+      run:
+        working-directory: tests/e2e
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: 11.0.x
+
+    - name: Setup Node
+      uses: actions/setup-node@v7
+      with:
+        node-version: 26
+        cache: npm
+        cache-dependency-path: tests/e2e/package-lock.json
+
+    - name: Install the harness
+      run: |
+        npm ci
+        npx playwright install --with-deps chromium
+
+    # The images are read out of the harness rather than written here, so the two cannot
+    # disagree. Pulled up front so a slow registry shows up as this step's time, not as a test
+    # that looks hung.
+    - name: Pull the Jellyfin and Node images
+      run: |
+        for name in JELLYFIN_IMAGE NODE_IMAGE; do
+          image=$(grep -oP "export const ${name} = process.env.${name} \?\? '\K[^']+" harness/stack.mjs)
+          if [ -z "$image" ]; then
+            echo "harness/stack.mjs names no ${name}." >&2
+            exit 1
+          fi
+          docker pull --quiet "$image"
+        done
+
+    - name: Run the harness
+      run: npx playwright test
+
+    - name: Keep the evidence
+      if: failure()
+      uses: actions/upload-artifact@v7
+      with:
+        name: library-harness
+        path: |
+          tests/e2e/playwright-report/
+          tests/e2e/test-results/
+        if-no-files-found: ignore

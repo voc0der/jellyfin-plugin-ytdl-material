@@ -1,0 +1,288 @@
+using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Plugin.YtdlMaterial.Configuration;
+using Jellyfin.Plugin.YtdlMaterial.Library;
+using Jellyfin.Plugin.YtdlMaterial.Playback;
+using Jellyfin.Plugin.YtdlMaterial.Sync;
+using Jellyfin.Plugin.YtdlMaterial.Ytdl;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Net;
+using MediaBrowser.Model.Configuration;
+using MediaBrowser.Model.Dlna;
+using MediaBrowser.Model.Dto;
+using MediaBrowser.Model.Entities;
+using MediaBrowser.Model.MediaInfo;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Abstractions;
+using Microsoft.AspNetCore.Mvc.Controllers;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Mvc.Routing;
+using Microsoft.AspNetCore.Routing;
+using NSubstitute;
+
+namespace Jellyfin.Plugin.YtdlMaterial.Tests;
+
+[Collection("JellyfinStatics")]
+public sealed class LibraryFolderManagerTests : IDisposable
+{
+    private readonly TempDirectory _directory = new();
+    private readonly ILibraryManager _libraryManager = Substitute.For<ILibraryManager>();
+    private readonly PluginPaths _paths;
+    private readonly LibraryRenamer _renamer;
+    private readonly AggregateFolder _root = new();
+    private readonly List<VirtualFolderInfo> _libraries = [];
+
+    public LibraryFolderManagerTests()
+    {
+        _paths = new PluginPaths(_directory.Path);
+        _renamer = Substitute.For<LibraryRenamer>(Substitute.For<IServiceProvider>(), new ListLogger<LibraryRenamer>());
+        _libraryManager.GetVirtualFolders().Returns(_ => _libraries.ToList());
+        _libraryManager.RootFolder.Returns(_root);
+        _root.Children = [new Folder { Id = Guid.NewGuid(), Path = _paths.LibraryFolder }];
+    }
+
+    public void Dispose() => _directory.Dispose();
+
+    private LibraryFolderManager Manager() => new(_libraryManager, _paths, _renamer, new ListLogger<LibraryFolderManager>());
+
+    [Fact]
+    public async Task TheFirstSynchronization_CreatesAHomeVideosLibrary_OverAFolderThatIsNeverEmpty()
+    {
+        _libraryManager.AddVirtualFolder(default!, default, default!, default).ReturnsForAnyArgs(call =>
+        {
+            _libraries.Add(new VirtualFolderInfo { Name = call.ArgAt<string>(0), Locations = [_paths.LibraryFolder] });
+            return Task.CompletedTask;
+        });
+
+        var handle = await Manager().EnsureAsync("YouTube", null, CancellationToken.None);
+
+        Assert.True(handle.Changed);
+        Assert.Equal("YouTube", handle.Name);
+        Assert.True(File.Exists(_paths.LibraryMarkerFile));
+        await _libraryManager.Received(1).AddVirtualFolder("YouTube", CollectionTypeOptions.homevideos, Arg.Is<LibraryOptions>(options => options.PathInfos[0].Path == _paths.LibraryFolder), false);
+    }
+
+    [Fact]
+    public async Task AChangedSetting_RenamesTheLibrary_AndReplacesItAtOnce()
+    {
+        _libraries.Add(new VirtualFolderInfo { Name = "YouTube", Locations = [_paths.LibraryFolder] });
+        _renamer.RenameAsync("YouTube", "Clips").Returns(Task.FromResult<string?>(null));
+
+        var handle = await Manager().EnsureAsync("Clips", "YouTube", CancellationToken.None);
+
+        Assert.True(handle.Changed);
+        Assert.Null(handle.Problem);
+        await _libraryManager.Received(2).ValidateTopLibraryFolders(Arg.Any<CancellationToken>(), true);
+    }
+
+    [Fact]
+    public async Task ARenameInTheDashboard_IsLeftAlone()
+    {
+        _libraries.Add(new VirtualFolderInfo { Name = "Renamed By Hand", Locations = [_paths.LibraryFolder] });
+
+        var handle = await Manager().EnsureAsync("YouTube", "YouTube", CancellationToken.None);
+
+        Assert.False(handle.Changed);
+        Assert.Equal("Renamed By Hand", handle.Name);
+        await _renamer.DidNotReceiveWithAnyArgs().RenameAsync(default!, default!);
+    }
+
+    [Fact]
+    public async Task ARefusedRename_IsAProblemForTheStatusPage_NotAFailure()
+    {
+        _libraries.Add(new VirtualFolderInfo { Name = "YouTube", Locations = [_paths.LibraryFolder] });
+        _renamer.RenameAsync("YouTube", "Clips").Returns(Task.FromResult<string?>("Another library is already named Clips."));
+
+        var handle = await Manager().EnsureAsync("Clips", "YouTube", CancellationToken.None);
+
+        Assert.False(handle.Changed);
+        Assert.Equal("Another library is already named Clips.", handle.Problem);
+    }
+
+    [Fact]
+    public async Task ALibraryWhoseFolderJellyfinHasNotMadeYet_IsTriedAgainLater()
+    {
+        _libraries.Add(new VirtualFolderInfo { Name = "YouTube", Locations = [_paths.LibraryFolder] });
+        _root.Children = [];
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Manager().EnsureAsync("YouTube", "YouTube", CancellationToken.None));
+    }
+
+    [Fact]
+    public void OtherLibraries_AreNeverMistakenForThisOne()
+    {
+        _libraries.Add(new VirtualFolderInfo { Name = "YouTube", Locations = ["/media/youtube"] });
+
+        Assert.Null(Manager().FindLibrary());
+    }
+}
+
+[Collection("PluginInstance")]
+public sealed class CompatibleSourceProviderTests : IDisposable
+{
+    private readonly TempDirectory _directory = new();
+    private readonly SyncStateStore _store;
+    private readonly CompatibleSourceProvider _provider;
+    private readonly Guid _itemId = Guid.NewGuid();
+
+    public CompatibleSourceProviderTests()
+    {
+        var paths = new PluginPaths(_directory.Path);
+        _store = new SyncStateStore(paths, new ListLogger<SyncStateStore>());
+        var state = _store.Load();
+        state.Items["u1"] = new ItemRecord { ItemId = _itemId, Owner = "alice" };
+        state.Items["a1"] = new ItemRecord { ItemId = Guid.NewGuid(), IsAudio = true };
+        _store.Save(state);
+        var mediaSources = Substitute.For<IMediaSourceManager>();
+        mediaSources.GetMediaStreams(default(Guid)).ReturnsForAnyArgs([]);
+        _provider = new CompatibleSourceProvider(_store, new StreamLinks(() => "http://127.0.0.1:8096", new StreamSigner(paths, new ListLogger<StreamSigner>())), mediaSources);
+    }
+
+    public void Dispose() => _directory.Dispose();
+
+    private Video Item(string uid, Guid? id = null) => new() { Id = id ?? _itemId, ProviderIds = new Dictionary<string, string> { [ItemWriter.FileIdProvider] = uid }, RunTimeTicks = 42 };
+
+    [Fact]
+    public async Task ThePluginsVideos_OfferTheCopy()
+    {
+        PluginTestHost.WithConfiguration(new PluginConfiguration());
+
+        var source = Assert.Single(await _provider.GetMediaSources(Item("u1"), CancellationToken.None));
+
+        Assert.Equal(CompatibleSourceProvider.SourceIdFor(_itemId), source.Id);
+        Assert.Equal("mp4", source.Container);
+        Assert.Equal(MediaProtocol.Http, source.Protocol);
+        Assert.Contains("variant=compatible", source.Path, StringComparison.Ordinal);
+        Assert.False(source.RequiresOpening);
+        Assert.Equal(42, source.RunTimeTicks);
+    }
+
+    [Fact]
+    public async Task NothingElse_OffersIt()
+    {
+        PluginTestHost.WithConfiguration(new PluginConfiguration());
+
+        Assert.Empty(await _provider.GetMediaSources(new Video { Id = Guid.NewGuid() }, CancellationToken.None));
+        Assert.Empty(await _provider.GetMediaSources(Item("u1", Guid.NewGuid()), CancellationToken.None));
+        Assert.Empty(await _provider.GetMediaSources(Item("a1"), CancellationToken.None));
+
+        PluginTestHost.WithConfiguration(new PluginConfiguration { AllowYtdlTranscoding = false });
+        Assert.Empty(await _provider.GetMediaSources(Item("u1"), CancellationToken.None));
+    }
+}
+
+[Collection("PluginInstance")]
+public sealed class FilterTests : IDisposable
+{
+    private readonly TempDirectory _directory = new();
+    private readonly SyncStateStore _store;
+    private readonly ILibraryManager _libraryManager = Substitute.For<ILibraryManager>();
+    private readonly IAuthorizationContext _authorization = Substitute.For<IAuthorizationContext>();
+    private readonly Guid _itemId = Guid.NewGuid();
+    private readonly User _bob = new("bob", "Default", "Default");
+
+    public FilterTests()
+    {
+        _store = new SyncStateStore(new PluginPaths(_directory.Path), new ListLogger<SyncStateStore>());
+        var state = _store.Load();
+        state.Items["u1"] = new ItemRecord { ItemId = _itemId, Owner = "alice" };
+        _store.Save(state);
+        _authorization.GetAuthorizationInfo(Arg.Any<HttpContext>()).Returns(Task.FromResult(new AuthorizationInfo { User = _bob }));
+        PluginTestHost.WithConfiguration(new PluginConfiguration());
+    }
+
+    public void Dispose() => _directory.Dispose();
+
+    private static ActionContext Context(string template, Guid itemId, string query = "")
+    {
+        var http = new DefaultHttpContext();
+        http.Request.QueryString = new QueryString(query);
+        var route = new RouteData();
+        route.Values["itemId"] = itemId.ToString("N");
+        var descriptor = new ControllerActionDescriptor { AttributeRouteInfo = new AttributeRouteInfo { Template = template } };
+        return new ActionContext(http, route, descriptor);
+    }
+
+    private async Task<(IActionResult? Result, bool Continued)> RunAction(string template, Guid itemId, string query = "")
+    {
+        var filter = new ItemAccessFilter(_store, _libraryManager, _authorization);
+        var context = new ActionExecutingContext(Context(template, itemId, query), [], new Dictionary<string, object?>(), null!);
+        var continued = false;
+        await filter.OnActionExecutionAsync(context, () =>
+        {
+            continued = true;
+            return Task.FromResult(new ActionExecutedContext(context, [], null!));
+        });
+        return (context.Result, continued);
+    }
+
+    [Fact]
+    public async Task AnItemTheUserMayNotSee_IsNotFound_OnEveryEndpoint()
+    {
+        _libraryManager.GetItemById<BaseItem>(_itemId, _bob).Returns((BaseItem?)null);
+
+        var (result, continued) = await RunAction("Videos/{itemId}/stream", _itemId, "?static=true");
+
+        Assert.IsType<NotFoundResult>(result);
+        Assert.False(continued);
+    }
+
+    [Fact]
+    public async Task AnItemTheUserMaySee_PassesThrough()
+    {
+        _libraryManager.GetItemById<BaseItem>(_itemId, _bob).Returns(new Video { Id = _itemId });
+
+        var (result, continued) = await RunAction("Videos/{itemId}/stream", _itemId, "?static=true");
+
+        Assert.Null(result);
+        Assert.True(continued);
+    }
+
+    [Fact]
+    public async Task JellyfinTranscoding_IsRefusedForThePluginsItems()
+    {
+        _libraryManager.GetItemById<BaseItem>(_itemId, _bob).Returns(new Video { Id = _itemId });
+
+        var (result, _) = await RunAction("Videos/{itemId}/master.m3u8", _itemId);
+
+        Assert.Equal(403, Assert.IsType<ObjectResult>(result).StatusCode);
+    }
+
+    [Fact]
+    public async Task OtherItems_AreNeverTouched()
+    {
+        var (result, continued) = await RunAction("Videos/{itemId}/master.m3u8", Guid.NewGuid());
+
+        Assert.Null(result);
+        Assert.True(continued);
+        await _authorization.DidNotReceiveWithAnyArgs().GetAuthorizationInfo(default(HttpContext)!);
+    }
+
+    [Fact]
+    public async Task PlaybackInfo_ForThePluginsItems_IsAdjusted()
+    {
+        var filter = new PlaybackInfoFilter(_store, new PlaybackPreparer(new FakeYtdlClient(), new ListLogger<PlaybackPreparer>()), new YtdlSecretSource(_ => null, _ => string.Empty), new ListLogger<PlaybackInfoFilter>());
+        var info = new PlaybackInfoResponse
+        {
+            MediaSources =
+            [
+                new MediaSourceInfo { Id = _itemId.ToString("N"), SupportsDirectPlay = true, SupportsTranscoding = true, TranscodingUrl = "/x" },
+                new MediaSourceInfo { Id = CompatibleSourceProvider.SourceIdFor(_itemId), SupportsDirectPlay = true }
+            ]
+        };
+        var context = new ResultExecutingContext(Context(PlaybackInfoFilter.Route, _itemId), [], new ObjectResult(info), null!);
+        var continued = false;
+
+        await filter.OnResultExecutionAsync(context, () =>
+        {
+            continued = true;
+            return Task.FromResult(new ResultExecutedContext(context, [], context.Result, null!));
+        });
+
+        Assert.True(continued);
+        var only = Assert.Single(info.MediaSources);
+        Assert.False(only.SupportsTranscoding);
+        Assert.Null(info.ErrorCode);
+    }
+}
