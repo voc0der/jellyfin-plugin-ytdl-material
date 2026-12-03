@@ -234,11 +234,24 @@ public sealed class PlaylistWriterTests : IDisposable
     }
 }
 
-public class AccessWriterTests
+public sealed class AccessWriterTests : IDisposable
 {
+    private readonly TempDirectory _directory = new();
+    private readonly IUserManager _userManager = Substitute.For<IUserManager>();
+    private readonly UserChoiceStore _choices;
+    private readonly AccessWriter _writer;
+
+    public AccessWriterTests()
+    {
+        _choices = new UserChoiceStore(new PluginPaths(_directory.Path), new ListLogger<UserChoiceStore>());
+        _writer = new AccessWriter(_userManager, _choices, new ListLogger<AccessWriter>());
+    }
+
+    public void Dispose() => _directory.Dispose();
+
     private static User Person(string name, params string[] blocked)
     {
-        var user = new User(name, "Default", "Default");
+        var user = new User(name, "Default", "Default") { Id = Guid.NewGuid() };
         user.SetPreference(PreferenceKind.BlockedTags, blocked);
         return user;
     }
@@ -248,29 +261,69 @@ public class AccessWriterTests
     {
         var alice = Person("alice");
         var carol = Person("carol", "Horror");
-        var userManager = Substitute.For<IUserManager>();
-        userManager.GetUsers().Returns([alice, carol]);
-        var writer = new AccessWriter(userManager, new ListLogger<AccessWriter>());
+        _userManager.GetUsers().Returns([alice, carol]);
         YtdlUser[] accounts = [new("alice", "alice", false), new("bob", "bob", true)];
 
-        var changed = await writer.ApplyAsync(accounts, ["alice", "bob"], filtering: true);
+        var changed = await _writer.ApplyAsync(accounts, ["alice", "bob"], filtering: true, usersMayUnfilter: false);
 
         Assert.Equal(1, changed);
         Assert.Empty(alice.GetPreference(PreferenceKind.BlockedTags));
         Assert.Equal(["Horror", "ytdl-material:alice", "ytdl-material:bob"], carol.GetPreference(PreferenceKind.BlockedTags));
-        await userManager.Received(1).UpdateUserAsync(carol);
-        await userManager.DidNotReceive().UpdateUserAsync(alice);
+        await _userManager.Received(1).UpdateUserAsync(carol);
+        await _userManager.DidNotReceive().UpdateUserAsync(alice);
     }
 
     [Fact]
     public async Task FilteringOff_GivesEveryoneBackTheLibrary()
     {
         var carol = Person("carol", "Horror", "ytdl-material:alice");
-        var userManager = Substitute.For<IUserManager>();
-        var writer = new AccessWriter(userManager, new ListLogger<AccessWriter>());
 
-        Assert.True(await writer.ApplyAsync(carol, [], ["alice"], filtering: false));
+        Assert.True(await _writer.ApplyAsync(carol, [], ["alice"], filtering: false, usersMayUnfilter: false));
         Assert.Equal(["Horror"], carol.GetPreference(PreferenceKind.BlockedTags));
+    }
+
+    [Fact]
+    public async Task AUserWhoChoseToSeeEverything_IsBlockedFromNoAccount()
+    {
+        var carol = Person("carol", "Horror", "ytdl-material:alice");
+        var dave = Person("dave");
+        _userManager.GetUsers().Returns([carol, dave]);
+        _choices.SetShowAllLibraries(carol.Id, true);
+        YtdlUser[] accounts = [new("alice", "alice", false), new("bob", "bob", true)];
+
+        var changed = await _writer.ApplyAsync(accounts, ["alice", "bob"], filtering: true, usersMayUnfilter: true);
+
+        Assert.Equal(2, changed);
+        Assert.Equal(["Horror"], carol.GetPreference(PreferenceKind.BlockedTags));
+        Assert.Equal(["ytdl-material:alice", "ytdl-material:bob"], dave.GetPreference(PreferenceKind.BlockedTags));
+    }
+
+    [Fact]
+    public async Task AChoice_CountsForNothing_UnlessUsersMayUnfilter()
+    {
+        var carol = Person("carol");
+        _choices.SetShowAllLibraries(carol.Id, true);
+
+        await _writer.ApplyAsync(carol, [new("alice", "alice", false)], ["alice"], filtering: true, usersMayUnfilter: false);
+
+        Assert.Equal(["ytdl-material:alice"], carol.GetPreference(PreferenceKind.BlockedTags));
+    }
+
+    [Fact]
+    public async Task OneUser_IsUpdatedFromWhatTheLastSynchronizationKnew_AndTheirChoiceAsItIsNow()
+    {
+        var carol = Person("carol");
+        var state = new SyncState { MultiUser = true, Accounts = [new AccountRecord { Uid = "alice", Name = "alice" }] };
+        state.Items["u1"] = new ItemRecord { ItemId = Guid.NewGuid(), Owner = "gone" };
+
+        Assert.True(await _writer.ApplyAsync(carol, state, filtering: true, usersMayUnfilter: true));
+        Assert.Equal(["ytdl-material:alice", "ytdl-material:gone"], carol.GetPreference(PreferenceKind.BlockedTags));
+
+        // The same call, once she has chosen: the choice is read as she is written.
+        _choices.SetShowAllLibraries(carol.Id, true);
+        Assert.True(await _writer.ApplyAsync(carol, state, filtering: true, usersMayUnfilter: true));
+        Assert.Empty(carol.GetPreference(PreferenceKind.BlockedTags));
+        await _userManager.Received(2).UpdateUserAsync(carol);
     }
 }
 
@@ -294,7 +347,9 @@ public sealed class NewUserAccessTests : IDisposable
         var userManager = Substitute.For<IUserManager>();
         var dave = new User("dave", "Default", "Default");
 
-        await new NewUserAccess(new AccessWriter(userManager, new ListLogger<AccessWriter>()), store).OnEvent(new UserCreatedEventArgs(dave));
+        var choices = new UserChoiceStore(new PluginPaths(_directory.Path), new ListLogger<UserChoiceStore>());
+
+        await new NewUserAccess(new AccessWriter(userManager, choices, new ListLogger<AccessWriter>()), store).OnEvent(new UserCreatedEventArgs(dave));
 
         Assert.Equal(["ytdl-material:alice"], dave.GetPreference(PreferenceKind.BlockedTags));
     }
@@ -395,7 +450,7 @@ public sealed class SelfHealTests : IDisposable
 
     private SyncScheduler Scheduler()
     {
-        var synchronizer = Substitute.For<Synchronizer>(null!, null!, null!, null!, null!, null!, null!, null!, null!, new ListLogger<Synchronizer>());
+        var synchronizer = Substitute.For<Synchronizer>(null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, new ListLogger<Synchronizer>());
         return new SyncScheduler(_taskManager, _libraryManager, _store, synchronizer, _paths, new ListLogger<SyncScheduler>(), TimeSpan.FromMilliseconds(20));
     }
 

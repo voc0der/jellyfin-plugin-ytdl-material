@@ -42,6 +42,24 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     /// </summary>
     public static Plugin? Instance { get; private set; }
 
+    /// <summary>
+    /// Determines whether Jellyfin currently considers this plugin fully active.
+    /// </summary>
+    /// <remarks>
+    /// Controllers and middleware stay in place after the plugin is disabled at runtime, and a
+    /// disabled plugin's in-memory status is <see cref="PluginStatus.Restart"/>, which
+    /// <c>IsEnabledAndSupported</c> still counts as enabled. Fails closed when no record matches
+    /// this assembly.
+    /// </remarks>
+    /// <param name="pluginManager">Jellyfin's plugin manager.</param>
+    /// <returns><c>true</c> only if the plugin record is present, supported, and active.</returns>
+    public static bool IsActive(IPluginManager pluginManager)
+    {
+        ArgumentNullException.ThrowIfNull(pluginManager);
+        var plugin = pluginManager.Plugins.FirstOrDefault(candidate => candidate.Id.Equals(PluginId));
+        return plugin is not null && plugin.IsEnabledAndSupported && plugin.Manifest.Status == PluginStatus.Active;
+    }
+
     /// <inheritdoc />
     public IEnumerable<PluginPageInfo> GetPages()
     {

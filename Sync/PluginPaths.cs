@@ -58,6 +58,11 @@ public sealed class PluginPaths
     public string StateFile => Path.Join(Root, "state.json");
 
     /// <summary>
+    /// Gets the file holding what each Jellyfin user chose for the library.
+    /// </summary>
+    public string UserChoicesFile => Path.Join(Root, "users.json");
+
+    /// <summary>
     /// Gets the file holding the key stream links are signed with.
     /// </summary>
     public string StreamKeyFile => Path.Join(Root, "stream.key");

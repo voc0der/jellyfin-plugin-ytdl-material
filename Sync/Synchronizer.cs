@@ -42,6 +42,7 @@ public class Synchronizer
     private readonly PlaylistWriter _playlists;
     private readonly AccessWriter _access;
     private readonly SyncStateStore _store;
+    private readonly UserChoiceStore _choices;
     private readonly ILibraryManager _libraryManager;
     private readonly IUserManager _userManager;
     private readonly ILogger<Synchronizer> _logger;
@@ -58,6 +59,7 @@ public class Synchronizer
     /// <param name="playlists">Writes playlists.</param>
     /// <param name="access">Writes who sees what.</param>
     /// <param name="store">Keeps the synchronization state.</param>
+    /// <param name="choices">What users chose for themselves.</param>
     /// <param name="libraryManager">Jellyfin's library manager.</param>
     /// <param name="userManager">Jellyfin's user manager.</param>
     /// <param name="logger">Logger.</param>
@@ -69,6 +71,7 @@ public class Synchronizer
         PlaylistWriter playlists,
         AccessWriter access,
         SyncStateStore store,
+        UserChoiceStore choices,
         ILibraryManager libraryManager,
         IUserManager userManager,
         ILogger<Synchronizer> logger)
@@ -80,6 +83,7 @@ public class Synchronizer
         _playlists = playlists;
         _access = access;
         _store = store;
+        _choices = choices;
         _libraryManager = libraryManager;
         _userManager = userManager;
         _logger = logger;
@@ -171,19 +175,21 @@ public class Synchronizer
     /// <param name="connection">The server.</param>
     /// <param name="configuration">The settings.</param>
     /// <param name="linkBase">The base of every item's stream link.</param>
+    /// <param name="showingAll">The users who chose to see every account's files, and may, which decides who playlists are shared with.</param>
     /// <returns>The hash.</returns>
-    internal static string InputsFingerprint(YtdlConnection connection, PluginConfiguration configuration, string linkBase)
+    internal static string InputsFingerprint(YtdlConnection connection, PluginConfiguration configuration, string linkBase, IReadOnlySet<Guid> showingAll)
     {
         var options = ImportOptions.From(configuration);
         var text = string.Join(
             '\n',
-            "v2",
+            "v3",
             linkBase,
             connection.Fingerprint,
             options.ToString(),
             configuration.FilterContentByUser,
             configuration.SyncDeletions,
-            configuration.GetLibraryName());
+            configuration.GetLibraryName(),
+            string.Join(',', showingAll.Order().Select(id => id.ToString("N"))));
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     }
 
@@ -200,7 +206,8 @@ public class Synchronizer
     private async Task<SyncSummary> RunLockedAsync(PluginConfiguration configuration, SyncState state, IProgress<double> progress, CancellationToken cancellationToken)
     {
         var connection = YtdlConnection.Create(configuration.YtdlUrl, _secrets.ResolveApiKey(configuration));
-        var inputs = InputsFingerprint(connection, configuration, _items.LinkBase);
+        var showingAll = _choices.ShowingAllLibraries(configuration);
+        var inputs = InputsFingerprint(connection, configuration, _items.LinkBase, showingAll);
         var debug = configuration.DebugLogging;
 
         // Read before the catalog, so a change made while the catalog is read leaves the hash
@@ -234,7 +241,7 @@ public class Synchronizer
 
             // Cheap, and catches Jellyfin users created or renamed since the last synchronization.
             var accounts = Accounts(state);
-            summary.UsersUpdated = await _access.ApplyAsync(accounts, Owners(state, accounts), configuration.FilterContentByUser && state.MultiUser).ConfigureAwait(false);
+            summary.UsersUpdated = await _access.ApplyAsync(accounts, Owners(state, accounts), configuration.FilterContentByUser && state.MultiUser, configuration.AllowUserUnfilter).ConfigureAwait(false);
             progress.Report(100);
             return summary;
         }
@@ -249,12 +256,12 @@ public class Synchronizer
         await WriteItemsAsync(connection, library.Folder, catalog, plan, state, summary, configuration, progress, cancellationToken).ConfigureAwait(false);
         progress.Report(85);
 
-        await WritePlaylistsAsync(connection, catalog, plan, state, summary, configuration, cancellationToken).ConfigureAwait(false);
+        await WritePlaylistsAsync(connection, catalog, plan, state, summary, configuration, showingAll, cancellationToken).ConfigureAwait(false);
         progress.Report(95);
 
         state.MultiUser = catalog.MultiUser;
         state.Accounts = catalog.Users.Select(user => new AccountRecord { Uid = user.Uid, Name = user.Name, LibraryShared = user.LibraryShared }).ToList();
-        summary.UsersUpdated = await _access.ApplyAsync(catalog.Users, Owners(state, catalog.Users), configuration.FilterContentByUser && catalog.MultiUser).ConfigureAwait(false);
+        summary.UsersUpdated = await _access.ApplyAsync(catalog.Users, Owners(state, catalog.Users), configuration.FilterContentByUser && catalog.MultiUser, configuration.AllowUserUnfilter).ConfigureAwait(false);
 
         if (summary.Warnings.Count == 0)
         {
@@ -377,11 +384,12 @@ public class Synchronizer
         SyncState state,
         SyncSummary summary,
         PluginConfiguration configuration,
+        IReadOnlySet<Guid> showingAll,
         CancellationToken cancellationToken)
     {
         var filtering = configuration.FilterContentByUser && catalog.MultiUser;
         var users = _userManager.GetUsers().ToArray();
-        var access = users.ToDictionary(user => user.Id, user => AccessPlanner.For(user.Username, catalog.Users));
+        var access = users.ToDictionary(user => user.Id, user => AccessPlanner.For(user.Username, catalog.Users, showingAll.Contains(user.Id)));
         var administrator = users
             .Where(user => user.HasPermission(PermissionKind.IsAdministrator))
             .OrderBy(user => user.Username, StringComparer.OrdinalIgnoreCase)
@@ -472,7 +480,7 @@ public class Synchronizer
         }
 
         var shared = users
-            .Where(user => !user.Id.Equals(owner.Id) && access[user.Id].VisibleOwners.Contains(planned.Owner))
+            .Where(user => !user.Id.Equals(owner.Id) && access[user.Id].Sees(planned.Owner))
             .Select(user => user.Id)
             .ToArray();
         return new PlaylistAudience(owner.Id, shared, false);

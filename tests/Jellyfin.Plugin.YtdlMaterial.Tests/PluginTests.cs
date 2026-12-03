@@ -47,6 +47,16 @@ public class PluginTests
     }
 
     [Fact]
+    public void Plugin_EmbedsTheUserSettingsScript()
+    {
+        using var stream = typeof(Plugin).Assembly.GetManifestResourceStream(Api.UserSettingsController.ClientScriptResource);
+
+        Assert.NotNull(stream);
+        using var reader = new StreamReader(stream);
+        Assert.Contains("Plugins/YtdlMaterial/UserSettings", reader.ReadToEnd(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ServiceRegistrator_RegistersTheHostedServiceTheConsumerAndBothFilters()
     {
         var services = new ServiceCollection();
@@ -55,6 +65,8 @@ public class PluginTests
 
         Assert.Contains(services, service => service.ServiceType == typeof(IHostedService) && service.ImplementationType == typeof(SyncScheduler));
         Assert.Contains(services, service => service.ServiceType == typeof(IEventConsumer<UserCreatedEventArgs>) && service.ImplementationType == typeof(NewUserAccess));
+        Assert.Contains(services, service => service.ServiceType == typeof(Microsoft.AspNetCore.Hosting.IStartupFilter) && service.ImplementationType == typeof(Web.ClientScriptStartupFilter));
+        Assert.Contains(services, service => service.ServiceType == typeof(UserChoiceStore));
 
         using var provider = services.BuildServiceProvider();
         var filters = provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<MvcOptions>>().Value.Filters.OfType<ServiceFilterAttribute>().Select(filter => filter.ServiceType.Name).ToArray();
@@ -83,6 +95,7 @@ public class PluginConfigurationTests
         Assert.False(configuration.AllowJellyfinTranscoding);
         Assert.Equal(120, configuration.PlaybackPreparationTimeoutSeconds);
         Assert.True(configuration.FilterContentByUser);
+        Assert.False(configuration.AllowUserUnfilter);
         Assert.False(configuration.DebugLogging);
     }
 

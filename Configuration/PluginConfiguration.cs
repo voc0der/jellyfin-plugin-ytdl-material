@@ -65,6 +65,7 @@ public class PluginConfiguration : BasePluginConfiguration
         AllowJellyfinTranscoding = false;
         PlaybackPreparationTimeoutSeconds = DefaultPlaybackPreparationTimeoutSeconds;
         FilterContentByUser = true;
+        AllowUserUnfilter = false;
         DebugLogging = false;
     }
 
@@ -162,6 +163,17 @@ public class PluginConfiguration : BasePluginConfiguration
     /// ytdl-material account can see.
     /// </summary>
     public bool FilterContentByUser { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether, with content filtered by user, each user may choose
+    /// to see every account's library instead, under jellyfin-web's Home settings.
+    /// </summary>
+    /// <remarks>
+    /// Filtering stays the rule: a user sees everything only after choosing to, and only while
+    /// this is on. Switching it off sets every user back to what their own account can see,
+    /// keeping their choice for if it is switched on again.
+    /// </remarks>
+    public bool AllowUserUnfilter { get; set; }
 
     /// <summary>
     /// Gets or sets a value indicating whether the plugin logs each step of a synchronization.

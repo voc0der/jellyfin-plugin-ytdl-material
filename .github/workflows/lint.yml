@@ -37,14 +37,16 @@ jobs:
     - name: Run unit tests
       run: dotnet test tests/Jellyfin.Plugin.YtdlMaterial.Tests/Jellyfin.Plugin.YtdlMaterial.Tests.csproj --configuration Release --no-restore
 
-    # The settings page is the only JavaScript this plugin ships, inline in its HTML. A syntax
-    # error there builds, embeds and passes every C# test, then leaves the page blank.
-    - name: Check the settings page script parses
+    # The plugin ships two scripts: the settings page's, inline in its HTML, and the one it adds
+    # to jellyfin-web's Home settings. A syntax error in either builds, embeds and passes every
+    # C# test, then leaves the page blank or the choice missing.
+    - name: Check the plugin's scripts parse
       run: |
         sed -n '/<script type="text\/javascript">/,/<\/script>/p' Configuration/configPage.html \
           | sed '1d;$d' > "$RUNNER_TEMP/configPage.js"
         test -s "$RUNNER_TEMP/configPage.js"
         node --check "$RUNNER_TEMP/configPage.js"
+        node --check Web/userSettings.js
 
     - name: Check whitespace formatting
       run: dotnet format whitespace --verify-no-changes --verbosity minimal

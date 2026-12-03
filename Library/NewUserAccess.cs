@@ -1,7 +1,6 @@
 using Jellyfin.Data.Events.Users;
 using Jellyfin.Plugin.YtdlMaterial.Configuration;
 using Jellyfin.Plugin.YtdlMaterial.Sync;
-using Jellyfin.Plugin.YtdlMaterial.Ytdl;
 using MediaBrowser.Controller.Events;
 
 namespace Jellyfin.Plugin.YtdlMaterial.Library;
@@ -40,8 +39,6 @@ public class NewUserAccess : IEventConsumer<UserCreatedEventArgs>
             return;
         }
 
-        var accounts = state.Accounts.Select(account => new YtdlUser(account.Uid, account.Name, account.LibraryShared)).ToArray();
-        var owners = state.Items.Values.Select(record => record.Owner).OfType<string>().Concat(accounts.Select(account => account.Uid)).ToHashSet(StringComparer.Ordinal);
-        await _access.ApplyAsync(eventArgs.Argument, accounts, owners, configuration.FilterContentByUser && state.MultiUser).ConfigureAwait(false);
+        await _access.ApplyAsync(eventArgs.Argument, state, configuration.FilterContentByUser && state.MultiUser, configuration.AllowUserUnfilter).ConfigureAwait(false);
     }
 }

@@ -10,7 +10,6 @@ using Jellyfin.Plugin.YtdlMaterial.Sync;
 using Jellyfin.Plugin.YtdlMaterial.Ytdl;
 using MediaBrowser.Common.Api;
 using MediaBrowser.Common.Plugins;
-using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -316,18 +315,5 @@ public class YtdlMaterialController : ControllerBase
         }
     }
 
-    /// <summary>
-    /// Determines whether Jellyfin currently considers this plugin fully active.
-    /// </summary>
-    /// <remarks>
-    /// Controllers stay routed after the plugin is disabled at runtime, and a disabled plugin's
-    /// in-memory status is <see cref="PluginStatus.Restart"/>, which <c>IsEnabledAndSupported</c>
-    /// still counts as enabled. Fails closed when no record matches this assembly.
-    /// </remarks>
-    /// <returns><c>true</c> only if the plugin record is present, supported, and active.</returns>
-    private bool IsPluginActive()
-    {
-        var plugin = _pluginManager.Plugins.FirstOrDefault(candidate => candidate.Id.Equals(YtdlMaterialPlugin.PluginId));
-        return plugin is not null && plugin.IsEnabledAndSupported && plugin.Manifest.Status == PluginStatus.Active;
-    }
+    private bool IsPluginActive() => YtdlMaterialPlugin.IsActive(_pluginManager);
 }

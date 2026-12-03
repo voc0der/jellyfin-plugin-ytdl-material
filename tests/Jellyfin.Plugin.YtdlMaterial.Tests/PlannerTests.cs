@@ -183,6 +183,28 @@ public class AccessPlannerTests
     }
 
     [Fact]
+    public void Access_ChosenToSeeEverything_SeesEveryAccount_AndKeepsTheirOwn()
+    {
+        var bob = AccessPlanner.For("bob", Accounts, showAll: true);
+        var dave = AccessPlanner.For("dave", Accounts, showAll: true);
+
+        Assert.True(bob.SeesAll);
+        Assert.Equal("bob-uid", bob.MatchedAccount);
+        Assert.True(bob.Sees("alice"));
+        Assert.True(dave.Sees("someone-new"));
+        Assert.Null(dave.MatchedAccount);
+        Assert.False(AccessPlanner.For("bob", Accounts).Sees("alice"));
+    }
+
+    [Fact]
+    public void BlockedTags_ChosenToSeeEverything_TakeOnlyThisPluginsOut()
+    {
+        var blocked = AccessPlanner.BlockedTags(["Horror", "ytdl-material:alice"], ["alice", "bob-uid", "carol"], AccessPlanner.For("dave", Accounts, showAll: true), filtering: true);
+
+        Assert.Equal(["Horror"], blocked);
+    }
+
+    [Fact]
     public void BlockedTags_AnUnmatchedUserIsBlockedFromEveryAccount()
     {
         var blocked = AccessPlanner.BlockedTags([], ["alice", "bob-uid"], AccessPlanner.For("dave", Accounts), filtering: true);
