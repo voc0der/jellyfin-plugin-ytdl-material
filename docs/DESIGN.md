@@ -187,6 +187,37 @@ playlists of one name can be told apart.
 In single-user mode ytdl-material has no accounts, so there is nothing to filter by, and every
 Jellyfin user sees the whole library.
 
+### A user who chooses to see everything
+
+Filtering stays the rule. With **Allow user to unfilter content** on as well (off by default, and
+offered only under **Filter content by user**), each Jellyfin user may choose **Show all
+libraries**, which jellyfin-web shows under User Settings, Home, in the library's own section. A
+user who chose it has none of the plugin's tags among their blocked tags, and every playlist that
+has an owner is shared with them; anyone may choose it, a user with no ytdl-material account
+included. It is the user's own choice, never a fallback: nobody sees more than their account can
+without having chosen to, and while the administrator's setting is off the choice counts for
+nothing, though it is kept for when the setting comes back.
+
+Choices are kept in `<data>/ytdl-material/users.json`, apart from `state.json`, which a
+synchronization loads when it starts and saves when it ends and would write a choice made in
+between over. A user's blocked tags change the moment they choose; playlists are shared by a
+synchronization, queued behind any that is running, so however often users switch, one runs and at
+most one waits. Who sees everything is part of what a synchronization compares before skipping
+the catalog, so that one reads it. Whether a user chose is read as that user's blocked tags are
+written, one user at a time, so a synchronization that started earlier does not put back what they
+had before.
+
+jellyfin-web has no way for a server plugin to add to its pages, so the plugin adds its script
+where jellyfin-web is served: while users may unfilter content, the page Jellyfin answers `/web/`
+and `/web/index.html` with gets one `<script>` tag for `/Plugins/YtdlMaterial/ClientScript`,
+added by a middleware in front of Jellyfin's pipeline. The page is asked of Jellyfin uncompressed
+and never as a 304, so there is something to add to and a browser's older copy is not kept.
+Otherwise jellyfin-web is served exactly as it is, and nothing on disk changes, so removing the
+plugin removes the script. The script asks `/Plugins/YtdlMaterial/UserSettings` whether the
+signed-in user may choose, and where; it offers the choice only on that user's own Home settings.
+Clients that do not run the server's jellyfin-web, such as native apps, do not show it; the choice
+holds for the user wherever they watch.
+
 ## Playback
 
 ### The stream endpoint
@@ -258,7 +289,7 @@ client says it plays.
 | Playlist removed in ytdl-material | the playlist is removed, its videos stay |
 | An item removed in Jellyfin | put back shortly after, with its id and watch state |
 | Settings changed | synchronized at once; files no longer imported are removed |
-| Plugin uninstalled | the library and its items stay, and stop playing; nothing in ytdl-material changes |
+| Plugin uninstalled | the library and its items stay, and stop playing; jellyfin-web loses the plugin's script; nothing in ytdl-material changes |
 
 ## What ytdl-material could add
 

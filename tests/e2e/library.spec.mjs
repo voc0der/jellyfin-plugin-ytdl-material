@@ -72,6 +72,118 @@ test('playlists keep ytdl-material\'s order, and shared ones are named for their
     expect(Object.keys(await playlists(await session('bob')))).toEqual(['Bob Playlist (bob)']);
 });
 
+// What a user sees, once synchronizations queued by the step before have run.
+const settlesTo = (read, expected) => expect.poll(read, { timeout: 60_000 }).toEqual(expected);
+
+// Waits until no synchronization is running or waiting, so nothing a test queued reaches the next.
+async function synchronizationsSettle() {
+    const admin = await session('admin');
+    await expect.poll(async () => (await api(admin, 'GET', '/ScheduledTasks')).find(task => task.Key === 'YtdlMaterialSynchronize').State, { timeout: 60_000 }).toBe('Idle');
+}
+
+async function chooseToSeeEverything(user, showAllLibraries) {
+    return raw(await session(user), 'POST', '/Plugins/YtdlMaterial/UserSettings', {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ showAllLibraries })
+    });
+}
+
+// Leaves things as they were: users may not unfilter, and nobody chose to.
+test('a user may choose to see every library, while the administrator allows it', async () => {
+    const names = async user => (await videos(await session(user))).map(item => item.Name).sort();
+    const playlistNames = async user => Object.keys(await playlists(await session(user))).sort();
+    const offered = async user => (await api(await session(user), 'GET', '/Plugins/YtdlMaterial/UserSettings')).available;
+    const webPage = async () => (await fetch(`${stack().base}/web/`)).text();
+    const aliceId = (await video(await session('alice'), 'Alice standalone')).Id;
+    const reachable = async () => {
+        const bob = await session('bob');
+        return (await raw(bob, 'GET', `/Items/${aliceId}?userId=${bob.id}`)).status;
+    };
+
+    expect((await chooseToSeeEverything('bob', true)).status).toBe(403);
+    expect(await offered('bob')).toBe(false);
+    expect(await webPage()).not.toContain('Plugins/YtdlMaterial/ClientScript');
+
+    await settings({ AllowUserUnfilter: true });
+    await sync();
+    expect(await offered('bob')).toBe(true);
+    expect(await webPage()).toContain('Plugins/YtdlMaterial/ClientScript');
+    expect((await raw(await session('bob'), 'GET', '/Plugins/YtdlMaterial/ClientScript')).status).toBe(200);
+    await settlesTo(() => names('bob'), BOB);
+
+    // Videos follow at once; playlists with the synchronization the choice queues.
+    const chosen = await chooseToSeeEverything('bob', true);
+    expect(chosen.status).toBe(200);
+    expect((await chosen.json()).showAllLibraries).toBe(true);
+    expect(await names('bob')).toEqual([...ALICE, ...BOB].sort());
+    expect(await reachable()).toBe(200);
+    await sync();
+    await settlesTo(() => playlistNames('bob'), ['Alice Channel (alice)', 'Alice Mix (alice)', 'Bob Playlist (bob)']);
+
+    // Nobody else's view changes.
+    expect(await names('carol')).toEqual([]);
+
+    // Switched off, the choice counts for nothing, and is kept for when it is switched on again.
+    await settings({ AllowUserUnfilter: false });
+    await sync();
+    await settlesTo(() => names('bob'), BOB);
+    await settlesTo(() => playlistNames('bob'), ['Bob Playlist (bob)']);
+    expect(await reachable()).toBe(404);
+    expect(await offered('bob')).toBe(false);
+    await settings({ AllowUserUnfilter: true });
+    await sync();
+    await settlesTo(() => names('bob'), [...ALICE, ...BOB].sort());
+
+    expect((await chooseToSeeEverything('bob', false)).status).toBe(200);
+    expect(await names('bob')).toEqual(BOB);
+    await settings({ AllowUserUnfilter: false });
+    await sync();
+    await settlesTo(() => playlistNames('alice'), ['Alice Channel', 'Alice Mix', 'Bob Playlist (bob)']);
+    await synchronizationsSettle();
+});
+
+// Leaves things as they were: users may not unfilter, and nobody chose to.
+test('Show all libraries is offered under User Settings, Home, in the library\'s section', async ({ page }) => {
+    const names = async user => (await videos(await session(user))).map(item => item.Name).sort();
+    const librarySection = () => page.locator('#homeScreenPreferencesPage .perLibrarySettings .verticalSection')
+        .filter({ has: page.locator('.sectionTitle', { hasText: /^YouTube$/ }) });
+    const openHomeSettings = async () => {
+        // As jellyfin-web's own menu links it, with the signed-in user's id.
+        const carol = stack().users.carol.jellyfinId;
+        await page.goto(`${stack().base}/web/#/mypreferenceshome?userId=${carol}`);
+        await page.reload();
+        await expect(librarySection().locator('.selectLanding')).toBeAttached();
+    };
+
+    await settings({ AllowUserUnfilter: true });
+    await sync();
+    await signInToWeb(page, 'carol');
+    await openHomeSettings();
+
+    const field = librarySection().locator('.ytdlMaterialShowAllLibraries');
+    await expect(field.locator('label')).toHaveText('Show all libraries');
+    await expect(field.locator('input[type=checkbox]')).not.toBeChecked();
+
+    const saved = page.waitForResponse(response => response.url().includes('/Plugins/YtdlMaterial/UserSettings') && response.request().method() === 'POST');
+    await field.locator('label').click();
+    expect((await saved).status()).toBe(200);
+    await expect(field.locator('input[type=checkbox]')).toBeChecked();
+    expect(await names('carol')).toEqual([...ALICE, ...BOB].sort());
+
+    // Shown checked when the page opens again.
+    await openHomeSettings();
+    await expect(librarySection().locator('.ytdlMaterialShowAllLibraries input[type=checkbox]')).toBeChecked();
+
+    // Gone while users may not unfilter.
+    expect((await chooseToSeeEverything('carol', false)).status).toBe(200);
+    await settings({ AllowUserUnfilter: false });
+    await sync();
+    await settlesTo(() => names('carol'), []);
+    await openHomeSettings();
+    await expect(librarySection().locator('.ytdlMaterialShowAllLibraries')).toHaveCount(0);
+    await synchronizationsSettle();
+});
+
 test('native search finds the library\'s videos, for those who may see them', async () => {
     const search = async (user, term) => {
         const who = await session(user);

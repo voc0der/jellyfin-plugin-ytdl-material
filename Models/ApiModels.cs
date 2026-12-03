@@ -104,3 +104,34 @@ public sealed class StatusResponse
     [JsonPropertyName("running")]
     public bool Running { get; set; }
 }
+
+/// <summary>
+/// What the signed-in user chose for the library, for jellyfin-web's Home settings.
+/// </summary>
+public sealed class UserSettingsResponse
+{
+    /// <summary>
+    /// Gets or sets a value indicating whether the user may choose: content is filtered by user,
+    /// and the administrator lets users unfilter it.
+    /// </summary>
+    [JsonPropertyName("available")]
+    public bool Available { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether the user sees every account's library.</summary>
+    [JsonPropertyName("showAllLibraries")]
+    public bool ShowAllLibraries { get; set; }
+
+    /// <summary>Gets or sets the library's id, whose section of the Home settings the choice belongs in.</summary>
+    [JsonPropertyName("libraryId")]
+    public string? LibraryId { get; set; }
+}
+
+/// <summary>
+/// A choice the signed-in user makes for themselves.
+/// </summary>
+public sealed class UserSettingsRequest
+{
+    /// <summary>Gets or sets a value indicating whether the user sees every account's library.</summary>
+    [JsonPropertyName("showAllLibraries")]
+    public bool ShowAllLibraries { get; set; }
+}

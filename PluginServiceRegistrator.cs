@@ -3,10 +3,12 @@ using Jellyfin.Plugin.YtdlMaterial.Library;
 using Jellyfin.Plugin.YtdlMaterial.Playback;
 using Jellyfin.Plugin.YtdlMaterial.Security;
 using Jellyfin.Plugin.YtdlMaterial.Sync;
+using Jellyfin.Plugin.YtdlMaterial.Web;
 using Jellyfin.Plugin.YtdlMaterial.Ytdl;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Events;
 using MediaBrowser.Controller.Plugins;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -28,6 +30,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<PluginPaths>();
         serviceCollection.AddSingleton<YtdlSecretSource>();
         serviceCollection.AddSingleton<SyncStateStore>();
+        serviceCollection.AddSingleton<UserChoiceStore>();
         serviceCollection.AddSingleton<StreamSigner>();
         serviceCollection.AddSingleton<StreamLinks>();
         serviceCollection.AddSingleton<AdminRateLimiter>();
@@ -61,5 +64,9 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
             options.Filters.AddService<ItemAccessFilter>();
             options.Filters.AddService<PlaybackInfoFilter>();
         });
+
+        // jellyfin-web's page is a static file, served before routing, so the script that puts a
+        // user's choice on its Home settings is added in front of Jellyfin's whole pipeline.
+        serviceCollection.AddTransient<IStartupFilter, ClientScriptStartupFilter>();
     }
 }

@@ -25,6 +25,7 @@ public sealed class SynchronizerTests : IDisposable
     private readonly IUserManager _userManager = Substitute.For<IUserManager>();
     private readonly Folder _folder = new() { Id = Guid.NewGuid() };
     private readonly SyncStateStore _store;
+    private readonly UserChoiceStore _choices;
     private readonly LibraryFolderManager _folders;
     private readonly ItemWriter _items;
     private readonly PlaylistWriter _playlists;
@@ -37,6 +38,7 @@ public sealed class SynchronizerTests : IDisposable
     {
         var paths = new PluginPaths(_directory.Path);
         _store = new SyncStateStore(paths, new ListLogger<SyncStateStore>());
+        _choices = new UserChoiceStore(paths, new ListLogger<UserChoiceStore>());
         var links = new StreamLinks(() => "http://127.0.0.1:8096", new StreamSigner(paths, new ListLogger<StreamSigner>()));
 
         _folders = Substitute.For<LibraryFolderManager>(_libraryManager, paths, Substitute.For<LibraryRenamer>(Substitute.For<IServiceProvider>(), new ListLogger<LibraryRenamer>()), new ListLogger<LibraryFolderManager>());
@@ -58,8 +60,8 @@ public sealed class SynchronizerTests : IDisposable
         });
 
         _playlists = Substitute.For<PlaylistWriter>(Substitute.For<IPlaylistManager>(), _libraryManager, _client, paths, new ListLogger<PlaylistWriter>());
-        _access = Substitute.For<AccessWriter>(_userManager, new ListLogger<AccessWriter>());
-        _access.ApplyAsync(default(IReadOnlyList<YtdlUser>)!, default!, default).ReturnsForAnyArgs(Task.FromResult(0));
+        _access = Substitute.For<AccessWriter>(_userManager, _choices, new ListLogger<AccessWriter>());
+        _access.ApplyAsync(default(IReadOnlyList<YtdlUser>)!, default!, default, default!).ReturnsForAnyArgs(Task.FromResult(0));
 
         _libraryManager.GetItemIds(default!).ReturnsForAnyArgs(_ => _present.ToList());
         _userManager.GetUsers().Returns([]);
@@ -79,6 +81,7 @@ public sealed class SynchronizerTests : IDisposable
             _playlists,
             _access,
             _store,
+            _choices,
             _libraryManager,
             _userManager,
             new ListLogger<Synchronizer>());
@@ -139,6 +142,34 @@ public sealed class SynchronizerTests : IDisposable
         var summary = await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
 
         Assert.True(summary!.CatalogRead);
+    }
+
+    [Fact]
+    public async Task AUsersChoiceToSeeEverything_ReadsTheCatalogDespiteAnUnchangedHash()
+    {
+        // Who sees everything decides who playlists are shared with, which only a read rewrites.
+        var settings = Settings;
+        settings.AllowUserUnfilter = true;
+        await _synchronizer.RunAsync(settings, new Progress<double>(), CancellationToken.None);
+        var carol = Guid.NewGuid();
+        _choices.SetShowAllLibraries(carol, true);
+
+        var summary = await _synchronizer.RunAsync(settings, new Progress<double>(), CancellationToken.None);
+
+        Assert.True(summary!.CatalogRead);
+        await _access.Received().ApplyAsync(Arg.Any<IReadOnlyList<YtdlUser>>(), Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<bool>(), usersMayUnfilter: true);
+    }
+
+    [Fact]
+    public async Task AChoiceTheSettingsDoNotAllow_ChangesNothing()
+    {
+        await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
+        _choices.SetShowAllLibraries(Guid.NewGuid(), true);
+
+        var summary = await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
+
+        Assert.False(summary!.CatalogRead);
+        await _access.DidNotReceive().ApplyAsync(Arg.Any<IReadOnlyList<YtdlUser>>(), Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<bool>(), usersMayUnfilter: true);
     }
 
     [Fact]
@@ -256,6 +287,10 @@ public sealed class PlaylistAudienceTests : IDisposable
     private readonly ILibraryManager _libraryManager = Substitute.For<ILibraryManager>();
     private readonly IUserManager _userManager = Substitute.For<IUserManager>();
     private readonly PlaylistWriter _playlists;
+    private readonly UserChoiceStore _choices;
+    private readonly PluginPaths _paths;
+    private readonly LibraryFolderManager _folders;
+    private readonly ItemWriter _items;
     private readonly Synchronizer _synchronizer;
     private readonly List<(PlannedPlaylist Playlist, PlaylistAudience Audience)> _written = [];
     private readonly Jellyfin.Database.Implementations.Entities.User _admin = new("admin", "Default", "Default");
@@ -272,11 +307,11 @@ public sealed class PlaylistAudienceTests : IDisposable
         }
 
         _userManager.GetUsers().Returns([_admin, _alice, _bob, _carol]);
-        var paths = new PluginPaths(_directory.Path);
+        var paths = _paths = new PluginPaths(_directory.Path);
         var links = new StreamLinks(() => "http://127.0.0.1:8096", new StreamSigner(paths, new ListLogger<StreamSigner>()));
-        var folders = Substitute.For<LibraryFolderManager>(_libraryManager, paths, Substitute.For<LibraryRenamer>(Substitute.For<IServiceProvider>(), new ListLogger<LibraryRenamer>()), new ListLogger<LibraryFolderManager>());
+        var folders = _folders = Substitute.For<LibraryFolderManager>(_libraryManager, paths, Substitute.For<LibraryRenamer>(Substitute.For<IServiceProvider>(), new ListLogger<LibraryRenamer>()), new ListLogger<LibraryFolderManager>());
         folders.EnsureAsync(default!, default, default).ReturnsForAnyArgs(Task.FromResult(new LibraryHandle(new Folder { Id = Guid.NewGuid() }, "YouTube", false, null)));
-        var items = Substitute.For<ItemWriter>(_libraryManager, Substitute.For<IChapterManager>(), _client, paths, links, new ListLogger<ItemWriter>());
+        var items = _items = Substitute.For<ItemWriter>(_libraryManager, Substitute.For<IChapterManager>(), _client, paths, links, new ListLogger<ItemWriter>());
         items.WriteAsync(default!, default!, default!, default, default, default).ReturnsForAnyArgs(call =>
             Task.FromResult((ItemChange.Added, new ItemRecord { ItemId = Guid.NewGuid(), Owner = call.Arg<YtdlFile>().Owner })));
         _playlists = Substitute.For<PlaylistWriter>(Substitute.For<IPlaylistManager>(), _libraryManager, _client, paths, new ListLogger<PlaylistWriter>());
@@ -285,7 +320,8 @@ public sealed class PlaylistAudienceTests : IDisposable
             _written.Add((call.ArgAt<PlannedPlaylist>(1), call.ArgAt<PlaylistAudience>(2)));
             return Task.FromResult((new PlaylistRecord { PlaylistId = Guid.NewGuid() }, true));
         });
-        var access = Substitute.For<AccessWriter>(_userManager, new ListLogger<AccessWriter>());
+        _choices = new UserChoiceStore(paths, new ListLogger<UserChoiceStore>());
+        var access = Substitute.For<AccessWriter>(_userManager, _choices, new ListLogger<AccessWriter>());
         _libraryManager.GetItemIds(default!).ReturnsForAnyArgs([]);
 
         _client.Json["GET config"] = (_, _) => FakeYtdlClient.Parse("{\"success\":true,\"config_file\":{\"YtdlMaterial\":{\"Advanced\":{\"multi_user_mode\":true}}}}");
@@ -295,12 +331,12 @@ public sealed class PlaylistAudienceTests : IDisposable
         _client.Json["POST getPlaylists"] = (library, _) => FakeYtdlClient.Parse("{\"playlists\":[{\"id\":\"p\",\"name\":\"Mix\",\"uids\":[\"" + library + "-1\"]}]}");
         _client.Json["POST getSubscriptions"] = (_, _) => FakeYtdlClient.Parse("{\"subscriptions\":[]}");
 
-        _synchronizer = new Synchronizer(new YtdlSecretSource(_ => null, _ => string.Empty), new YtdlCatalogReader(_client, new ListLogger<YtdlCatalogReader>()), folders, items, _playlists, access, new SyncStateStore(paths, new ListLogger<SyncStateStore>()), _libraryManager, _userManager, new ListLogger<Synchronizer>());
+        _synchronizer = new Synchronizer(new YtdlSecretSource(_ => null, _ => string.Empty), new YtdlCatalogReader(_client, new ListLogger<YtdlCatalogReader>()), folders, items, _playlists, access, new SyncStateStore(paths, new ListLogger<SyncStateStore>()), _choices, _libraryManager, _userManager, new ListLogger<Synchronizer>());
     }
 
     public void Dispose() => _directory.Dispose();
 
-    private Task Run(bool filtering) => _synchronizer.RunAsync(new PluginConfiguration { YtdlUrl = "http://ytdl:17442", AdminApiKey = "k", FilterContentByUser = filtering }, new Progress<double>(), CancellationToken.None);
+    private Task Run(bool filtering, bool allowUnfilter = false) => _synchronizer.RunAsync(new PluginConfiguration { YtdlUrl = "http://ytdl:17442", AdminApiKey = "k", FilterContentByUser = filtering, AllowUserUnfilter = allowUnfilter }, new Progress<double>(), CancellationToken.None);
 
     [Fact]
     public async Task Filtering_EachPlaylistBelongsToItsAccountsUser_AndIsSharedOnlyWhenTheLibraryIs()
@@ -321,6 +357,51 @@ public sealed class PlaylistAudienceTests : IDisposable
 
         // zoe has no Jellyfin user, so nobody owns her playlist and it is not made.
         Assert.DoesNotContain(_written, entry => entry.Playlist.Owner == "zoe");
+    }
+
+    [Fact]
+    public async Task AUserWhoChoseToSeeEverything_SharesEveryOwnedPlaylist_WhenAllowed()
+    {
+        _choices.SetShowAllLibraries(_carol.Id, true);
+
+        await Run(filtering: true, allowUnfilter: true);
+
+        // carol has no account, so owns nothing, but every playlist with an owner is shared with her.
+        var alices = _written.Single(entry => entry.Playlist.Owner == "alice");
+        Assert.Equal(_alice.Id, alices.Audience.Owner);
+        Assert.Equal([_carol.Id], alices.Audience.SharedWith);
+        Assert.Equal("Mix (alice)", alices.Playlist.Name);
+        Assert.Equal(new[] { _alice.Id, _carol.Id }.Order(), _written.Single(entry => entry.Playlist.Owner == "bob").Audience.SharedWith.Order());
+        Assert.DoesNotContain(_written, entry => entry.Playlist.Owner == "zoe");
+    }
+
+    [Fact]
+    public async Task AChoiceMadeWhileASynchronizationRuns_IsNotUndoneWhenItWritesAccess()
+    {
+        var access = new AccessWriter(_userManager, _choices, new ListLogger<AccessWriter>());
+        var synchronizer = new Synchronizer(new YtdlSecretSource(_ => null, _ => string.Empty), new YtdlCatalogReader(_client, new ListLogger<YtdlCatalogReader>()), _folders, _items, _playlists, access, new SyncStateStore(_paths, new ListLogger<SyncStateStore>()), _choices, _libraryManager, _userManager, new ListLogger<Synchronizer>());
+        var files = _client.Json["POST getAllFiles"];
+        _client.Json["POST getAllFiles"] = (library, body) =>
+        {
+            // carol chooses while the catalog is read, after the synchronization began.
+            _choices.SetShowAllLibraries(_carol.Id, true);
+            return files(library, body);
+        };
+
+        await synchronizer.RunAsync(new PluginConfiguration { YtdlUrl = "http://ytdl:17442", AdminApiKey = "k", AllowUserUnfilter = true }, new Progress<double>(), CancellationToken.None);
+
+        Assert.Empty(_carol.GetPreference(Jellyfin.Database.Implementations.Enums.PreferenceKind.BlockedTags));
+        Assert.Equal(["ytdl-material:alice", "ytdl-material:zoe"], _bob.GetPreference(Jellyfin.Database.Implementations.Enums.PreferenceKind.BlockedTags));
+    }
+
+    [Fact]
+    public async Task AUsersChoice_CountsForNothing_UntilTheAdministratorAllowsIt()
+    {
+        _choices.SetShowAllLibraries(_carol.Id, true);
+
+        await Run(filtering: true);
+
+        Assert.Empty(_written.Single(entry => entry.Playlist.Owner == "alice").Audience.SharedWith);
     }
 
     [Fact]
