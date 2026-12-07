@@ -1,5 +1,10 @@
 name: Lint
 
+# The checks every plugin in voc0der/jellyfin-plugins shares: the workflows keep their
+# promises to each other, the plugin GUID is one GUID everywhere and nobody else's, the C#
+# builds, is formatted and passes its tests, and the page scripts parse.
+# https://github.com/voc0der/jellyfin-plugins/blob/main/plugin-ci/README.md
+
 on:
   pull_request:
     branches: [ main ]
@@ -11,51 +16,13 @@ permissions:
 
 jobs:
   lint:
-    runs-on: ubuntu-latest
-
-    steps:
-    - uses: actions/checkout@v7
-
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v6
-      with:
-        dotnet-version: 11.0.x
-
-    - name: Setup Node
-      uses: actions/setup-node@v7
-      with:
-        node-version: 26
-
-    - name: Restore dependencies
-      run: |
-        dotnet restore
-        dotnet restore tests/Jellyfin.Plugin.YtdlMaterial.Tests/Jellyfin.Plugin.YtdlMaterial.Tests.csproj
-
-    - name: Check plugin GUID
-      run: bash scripts/verify-plugin-guid.sh
-
-    - name: Run unit tests
-      run: dotnet test tests/Jellyfin.Plugin.YtdlMaterial.Tests/Jellyfin.Plugin.YtdlMaterial.Tests.csproj --configuration Release --no-restore
-
-    # The plugin ships two scripts: the settings page's, inline in its HTML, and the one it adds
-    # to jellyfin-web's Home settings. A syntax error in either builds, embeds and passes every
-    # C# test, then leaves the page blank or the choice missing.
-    - name: Check the plugin's scripts parse
-      run: |
-        sed -n '/<script type="text\/javascript">/,/<\/script>/p' Configuration/configPage.html \
-          | sed '1d;$d' > "$RUNNER_TEMP/configPage.js"
-        test -s "$RUNNER_TEMP/configPage.js"
-        node --check "$RUNNER_TEMP/configPage.js"
-        node --check Web/userSettings.js
-
-    - name: Check whitespace formatting
-      run: dotnet format whitespace --verify-no-changes --verbosity minimal
-
-    - name: Check C# style formatting
-      run: dotnet format style --verify-no-changes --severity warn --verbosity minimal
-
-    - name: Check test whitespace formatting
-      run: dotnet format tests/Jellyfin.Plugin.YtdlMaterial.Tests/Jellyfin.Plugin.YtdlMaterial.Tests.csproj whitespace --verify-no-changes --verbosity minimal
-
-    - name: Check test C# style formatting
-      run: dotnet format tests/Jellyfin.Plugin.YtdlMaterial.Tests/Jellyfin.Plugin.YtdlMaterial.Tests.csproj style --verify-no-changes --severity warn --verbosity minimal
+    uses: voc0der/jellyfin-plugins/.github/workflows/plugin-lint.yml@main
+    with:
+      guid-files: |
+        Plugin.cs
+        Configuration/configPage.html
+      format-projects: tests/Jellyfin.Plugin.YtdlMaterial.Tests/Jellyfin.Plugin.YtdlMaterial.Tests.csproj
+      test-projects: tests/Jellyfin.Plugin.YtdlMaterial.Tests/Jellyfin.Plugin.YtdlMaterial.Tests.csproj
+      page-scripts: |
+        Configuration/configPage.html
+        Web/userSettings.js
