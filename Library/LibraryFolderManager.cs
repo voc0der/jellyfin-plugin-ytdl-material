@@ -218,7 +218,7 @@ public class LibraryFolderManager
                 File.Delete(marker);
             }
 
-            await File.WriteAllBytesAsync(Path.Combine(collection.Path, "musicvideos.collection"), [], cancellationToken).ConfigureAwait(false);
+            await File.WriteAllBytesAsync(Path.Join(collection.Path, "musicvideos.collection"), [], cancellationToken).ConfigureAwait(false);
         }
 
         return null;

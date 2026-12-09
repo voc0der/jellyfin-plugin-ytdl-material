@@ -242,27 +242,21 @@ public class ItemWriter
     /// <param name="item">The item.</param>
     /// <returns>Each such user and their state.</returns>
     private List<(User User, UserItemData Data)> WatchState(BaseItem item)
-    {
-        var state = new List<(User User, UserItemData Data)>();
-        foreach (var user in _userManager.GetUsers())
-        {
-            if (_userDataManager.GetUserData(user, item) is { } data
-                && (data.Played
-                    || data.IsFavorite
-                    || data.PlaybackPositionTicks > 0
-                    || data.PlayCount > 0
-                    || data.LastPlayedDate.HasValue
-                    || data.Rating.HasValue
-                    || data.Likes.HasValue
-                    || data.AudioStreamIndex.HasValue
-                    || data.SubtitleStreamIndex.HasValue))
-            {
-                state.Add((user, data));
-            }
-        }
+        => _userManager.GetUsers()
+            .Select(user => (User: user, Data: _userDataManager.GetUserData(user, item) ?? new UserItemData { Key = string.Empty }))
+            .Where(entry => HasWatchState(entry.Data))
+            .ToList();
 
-        return state;
-    }
+    private static bool HasWatchState(UserItemData data)
+        => data.Played
+            || data.IsFavorite
+            || data.PlaybackPositionTicks > 0
+            || data.PlayCount > 0
+            || data.LastPlayedDate.HasValue
+            || data.Rating.HasValue
+            || data.Likes.HasValue
+            || data.AudioStreamIndex.HasValue
+            || data.SubtitleStreamIndex.HasValue;
 
     /// <summary>
     /// Gets whether an item is of the type a file's item has: audio for audio, a music video for
