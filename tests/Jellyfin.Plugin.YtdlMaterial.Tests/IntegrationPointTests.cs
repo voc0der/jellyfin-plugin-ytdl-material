@@ -32,6 +32,7 @@ public sealed class LibraryFolderManagerTests : IDisposable
     private readonly LibraryRenamer _renamer;
     private readonly AggregateFolder _root = new();
     private readonly List<VirtualFolderInfo> _libraries = [];
+    private readonly MediaBrowser.Model.Serialization.IXmlSerializer _xmlSerializer = CollectionFolder.XmlSerializer;
 
     public LibraryFolderManagerTests()
     {
@@ -42,16 +43,35 @@ public sealed class LibraryFolderManagerTests : IDisposable
         _root.Children = [new Folder { Id = Guid.NewGuid(), Path = _paths.LibraryFolder }];
     }
 
-    public void Dispose() => _directory.Dispose();
+    public void Dispose()
+    {
+        CollectionFolder.XmlSerializer = _xmlSerializer;
+        _directory.Dispose();
+    }
 
     private LibraryFolderManager Manager() => new(_libraryManager, _paths, _renamer, new ListLogger<LibraryFolderManager>());
 
+    // A library as this version makes it.
+    private VirtualFolderInfo Library(string name, string? location = null) => new()
+    {
+        Name = name,
+        Locations = [location ?? _paths.LibraryFolder],
+        CollectionType = CollectionTypeOptions.musicvideos,
+        LibraryOptions = LibraryFolderManager.CreateOptions(location ?? _paths.LibraryFolder)
+    };
+
     [Fact]
-    public async Task TheFirstSynchronization_CreatesAHomeVideosLibrary_OverAFolderThatIsNeverEmpty()
+    public async Task TheFirstSynchronization_CreatesAMusicVideosLibrary_OverAFolderThatIsNeverEmpty()
     {
         _libraryManager.AddVirtualFolder(default!, default, default!, default).ReturnsForAnyArgs(call =>
         {
-            _libraries.Add(new VirtualFolderInfo { Name = call.ArgAt<string>(0), Locations = [_paths.LibraryFolder] });
+            _libraries.Add(new VirtualFolderInfo
+            {
+                Name = call.ArgAt<string>(0),
+                Locations = [_paths.LibraryFolder],
+                CollectionType = call.ArgAt<CollectionTypeOptions?>(1),
+                LibraryOptions = call.ArgAt<LibraryOptions>(2)
+            });
             return Task.CompletedTask;
         });
 
@@ -60,13 +80,64 @@ public sealed class LibraryFolderManagerTests : IDisposable
         Assert.True(handle.Changed);
         Assert.Equal("YouTube", handle.Name);
         Assert.True(File.Exists(_paths.LibraryMarkerFile));
-        await _libraryManager.Received(1).AddVirtualFolder("YouTube", CollectionTypeOptions.homevideos, Arg.Is<LibraryOptions>(options => options.PathInfos[0].Path == _paths.LibraryFolder), false);
+        Assert.Null(handle.Problem);
+        await _libraryManager.Received(1).AddVirtualFolder(
+            "YouTube",
+            CollectionTypeOptions.musicvideos,
+            Arg.Is<LibraryOptions>(options => options.PathInfos[0].Path == _paths.LibraryFolder && options.GetTypeOptions("MusicVideo")!.MetadataFetchers.Length == 0),
+            false);
+    }
+
+    [Fact]
+    public async Task AHomeVideosLibraryAnEarlierVersionMade_BecomesAMusicVideosLibrary_InPlace()
+    {
+        var folder = Path.Combine(_directory.Path, "root", "default", "YouTube");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "homevideos.collection"), string.Empty);
+        var collection = new CollectionFolder { Id = Guid.NewGuid(), Path = folder, CollectionType = Jellyfin.Data.Enums.CollectionType.homevideos };
+        var earlier = LibraryFolderManager.CreateOptions(_paths.LibraryFolder);
+        earlier.TypeOptions = [LibraryFolderManager.NoFetchers("Video"), LibraryFolderManager.NoFetchers("Audio")];
+        _libraries.Add(new VirtualFolderInfo
+        {
+            Name = "YouTube",
+            Locations = [_paths.LibraryFolder],
+            CollectionType = CollectionTypeOptions.homevideos,
+            ItemId = collection.Id.ToString("N"),
+            LibraryOptions = earlier
+        });
+        _libraryManager.GetItemById(collection.Id).Returns(collection);
+        BaseItem.LibraryManager = _libraryManager;
+        var serializer = Substitute.For<MediaBrowser.Model.Serialization.IXmlSerializer>();
+        serializer.DeserializeFromFile(typeof(LibraryOptions), Arg.Any<string>()).Returns(earlier);
+        CollectionFolder.XmlSerializer = serializer;
+        CollectionFolder.ApplicationHost = Substitute.For<MediaBrowser.Controller.IServerApplicationHost>();
+
+        var handle = await Manager().EnsureAsync("YouTube", "YouTube", CancellationToken.None);
+
+        Assert.False(handle.Changed);
+        Assert.Null(handle.Problem);
+        Assert.Equal(Jellyfin.Data.Enums.CollectionType.musicvideos, collection.CollectionType);
+        await _libraryManager.Received(1).UpdateItemAsync(collection, Arg.Any<BaseItem>(), ItemUpdateType.MetadataEdit, Arg.Any<CancellationToken>());
+        Assert.Equal(["musicvideos.collection"], Directory.GetFiles(folder, "*.collection").Select(Path.GetFileName));
+        serializer.Received(1).SerializeToFile(
+            Arg.Is<LibraryOptions>(options => options.GetTypeOptions("MusicVideo")!.MetadataFetchers.Length == 0 && options.GetTypeOptions("Video") != null),
+            Path.Combine(folder, "options.xml"));
+    }
+
+    [Fact]
+    public async Task ALibraryJellyfinHasNoItemForYet_IsSwitchedOverByALaterSynchronization()
+    {
+        _libraries.Add(new VirtualFolderInfo { Name = "YouTube", Locations = [_paths.LibraryFolder], CollectionType = CollectionTypeOptions.homevideos, ItemId = Guid.NewGuid().ToString("N") });
+
+        var handle = await Manager().EnsureAsync("YouTube", "YouTube", CancellationToken.None);
+
+        Assert.Contains("could not be made a Music Videos library yet", handle.Problem, StringComparison.Ordinal);
     }
 
     [Fact]
     public async Task AChangedSetting_RenamesTheLibrary_AndReplacesItAtOnce()
     {
-        _libraries.Add(new VirtualFolderInfo { Name = "YouTube", Locations = [_paths.LibraryFolder] });
+        _libraries.Add(Library("YouTube"));
         _renamer.RenameAsync("YouTube", "Clips").Returns(Task.FromResult<string?>(null));
 
         var handle = await Manager().EnsureAsync("Clips", "YouTube", CancellationToken.None);
@@ -79,7 +150,7 @@ public sealed class LibraryFolderManagerTests : IDisposable
     [Fact]
     public async Task ARenameInTheDashboard_IsLeftAlone()
     {
-        _libraries.Add(new VirtualFolderInfo { Name = "Renamed By Hand", Locations = [_paths.LibraryFolder] });
+        _libraries.Add(Library("Renamed By Hand"));
 
         var handle = await Manager().EnsureAsync("YouTube", "YouTube", CancellationToken.None);
 
@@ -91,7 +162,7 @@ public sealed class LibraryFolderManagerTests : IDisposable
     [Fact]
     public async Task ARefusedRename_IsAProblemForTheStatusPage_NotAFailure()
     {
-        _libraries.Add(new VirtualFolderInfo { Name = "YouTube", Locations = [_paths.LibraryFolder] });
+        _libraries.Add(Library("YouTube"));
         _renamer.RenameAsync("YouTube", "Clips").Returns(Task.FromResult<string?>("Another library is already named Clips."));
 
         var handle = await Manager().EnsureAsync("Clips", "YouTube", CancellationToken.None);
@@ -103,7 +174,7 @@ public sealed class LibraryFolderManagerTests : IDisposable
     [Fact]
     public async Task ALibraryWhoseFolderJellyfinHasNotMadeYet_IsTriedAgainLater()
     {
-        _libraries.Add(new VirtualFolderInfo { Name = "YouTube", Locations = [_paths.LibraryFolder] });
+        _libraries.Add(Library("YouTube"));
         _root.Children = [];
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => Manager().EnsureAsync("YouTube", "YouTube", CancellationToken.None));
@@ -112,7 +183,7 @@ public sealed class LibraryFolderManagerTests : IDisposable
     [Fact]
     public void OtherLibraries_AreNeverMistakenForThisOne()
     {
-        _libraries.Add(new VirtualFolderInfo { Name = "YouTube", Locations = ["/media/youtube"] });
+        _libraries.Add(Library("YouTube", "/media/youtube"));
 
         Assert.Null(Manager().FindLibrary());
     }

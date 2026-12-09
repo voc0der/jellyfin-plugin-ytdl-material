@@ -41,7 +41,7 @@ A Jellyfin plugin that brings a [ytdl-material](https://github.com/voc0der/ytdl-
 
 - One library, **YouTube** by default and renamed from the settings or the dashboard, with every item, its watch state and every playlist kept through a rename
 - Metadata from ytdl-material only: title, description, upload date, download date, channel, duration, chapters, category, thumbnail at its own shape, and a link to the original page
-- ytdl-material playlists, channel subscriptions and playlist subscriptions as Jellyfin playlists, in ytdl-material's order; a video in several playlists is one item in all of them
+- ytdl-material playlists, channel subscriptions and playlist subscriptions as Jellyfin playlists, in ytdl-material's order; a video in several playlists is one item in all of them. In jellyfin-web they are also the library's own Playlists view, next to Videos
 - Jellyfin's own search, recommendations, latest and resume rows, watched state, resume positions and favorites
 - Each Jellyfin user sees what the ytdl-material account with the same user name sees: their own library, and libraries shared with everyone. Users without an account see nothing, enforced on every request, not only in lists
 - Videos stream as they are. A client that cannot play one gets ytdl-material's H.264 and AAC copy instead, which the plugin waits for before playback starts. Jellyfin itself transcodes nothing unless allowed

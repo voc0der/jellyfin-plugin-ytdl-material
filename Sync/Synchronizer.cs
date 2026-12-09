@@ -486,17 +486,26 @@ public class Synchronizer
         return new PlaylistAudience(owner.Id, shared, false);
     }
 
+    // Plain videos too: an earlier version wrote videos as those, and each is still there, under
+    // the id its music video gets, until a pass over the catalog makes it one.
     private HashSet<Guid> PresentItemIds(Folder folder)
         => _libraryManager.GetItemIds(new InternalItemsQuery
         {
             ParentId = folder.Id,
-            IncludeItemTypes = [BaseItemKind.Video, BaseItemKind.Audio]
+            IncludeItemTypes = [BaseItemKind.MusicVideo, BaseItemKind.Video, BaseItemKind.Audio]
         }).ToHashSet();
 
     private bool IsLibraryIntact(SyncState state, Folder folder)
     {
         var present = PresentItemIds(folder);
         if (!state.Items.Values.All(record => present.Contains(record.ItemId)))
+        {
+            return false;
+        }
+
+        // A plain video is one an earlier version wrote, and the catalog is read to make it a
+        // music video, which the library's views show.
+        if (_libraryManager.GetItemIds(new InternalItemsQuery { ParentId = folder.Id, IncludeItemTypes = [BaseItemKind.Video] }).Count > 0)
         {
             return false;
         }
