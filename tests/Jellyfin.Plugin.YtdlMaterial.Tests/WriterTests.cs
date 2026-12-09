@@ -35,6 +35,8 @@ public sealed class ItemWriterWriteTests : IDisposable
     private readonly TempDirectory _directory = new();
     private readonly ILibraryManager _libraryManager = Substitute.For<ILibraryManager>();
     private readonly IChapterManager _chapters = Substitute.For<IChapterManager>();
+    private readonly IUserManager _users = Substitute.For<IUserManager>();
+    private readonly IUserDataManager _userData = Substitute.For<IUserDataManager>();
     private readonly FakeYtdlClient _client = new();
     private readonly Folder _folder = new() { Id = Guid.NewGuid(), Name = "library" };
     private readonly ItemWriter _writer;
@@ -47,7 +49,8 @@ public sealed class ItemWriterWriteTests : IDisposable
         _chapters.GetChapters(default).ReturnsForAnyArgs([]);
         var paths = new PluginPaths(_directory.Path);
         var links = new StreamLinks(() => "http://127.0.0.1:8096", new StreamSigner(paths, new ListLogger<StreamSigner>()));
-        _writer = new ItemWriter(_libraryManager, _chapters, _client, paths, links, new ListLogger<ItemWriter>());
+        _users.GetUsers().Returns([]);
+        _writer = new ItemWriter(_libraryManager, _chapters, _client, paths, links, _users, _userData, new ListLogger<ItemWriter>());
     }
 
     public void Dispose() => _directory.Dispose();
@@ -70,7 +73,7 @@ public sealed class ItemWriterWriteTests : IDisposable
         Assert.Equal(_writer.IdFor(File()), record.ItemId);
         Assert.Equal("alice", record.Owner);
         Assert.Equal("1", record.ThumbnailVersion);
-        _libraryManager.Received(1).CreateItem(Arg.Is<BaseItem>(item => item.Id == record.ItemId && item.ParentId == _folder.Id && item.Name == "Title"), _folder);
+        _libraryManager.Received(1).CreateItem(Arg.Is<BaseItem>(item => item is MusicVideo && item.Id == record.ItemId && item.ParentId == _folder.Id && item.Name == "Title"), _folder);
         await _libraryManager.Received(1).UpdateImagesAsync(Arg.Is<BaseItem>(item => item.GetImageInfo(ImageType.Primary, 0) != null), true);
         _chapters.Received(1).SaveChapters(Arg.Any<BaseItem>(), Arg.Is<IReadOnlyList<ChapterInfo>>(chapters => chapters.Count == 2 && chapters[1].StartPositionTicks == TimeSpan.FromSeconds(12.5).Ticks));
         Assert.Contains(_client.Calls, call => call.Path == "thumbnail/u1" && call.Library == "alice");
@@ -94,7 +97,7 @@ public sealed class ItemWriterWriteTests : IDisposable
     public async Task AnUnchangedFile_IsLeftAlone()
     {
         var (_, first) = await _writer.WriteAsync(Connections.Default(), _folder, File(), null, false, CancellationToken.None);
-        var existing = new Video { Id = first.ItemId, ParentId = _folder.Id };
+        var existing = new MusicVideo { Id = first.ItemId, ParentId = _folder.Id };
         ItemWriter.Apply(existing, File(), "ignored");
         existing.Path = _libraryManager.ReceivedCalls().Select(call => call.GetArguments()[0]).OfType<Video>().First().Path;
         existing.SetImage(new ItemImageInfo { Path = Directory.GetFiles(Path.Combine(_directory.Path, "images", "files")).Single(), Type = ImageType.Primary }, 0);
@@ -115,7 +118,7 @@ public sealed class ItemWriterWriteTests : IDisposable
     public async Task AChangedFile_IsUpdatedInPlace()
     {
         var (_, first) = await _writer.WriteAsync(Connections.Default(), _folder, File(), null, false, CancellationToken.None);
-        var existing = new Video { Id = first.ItemId, ParentId = _folder.Id };
+        var existing = new MusicVideo { Id = first.ItemId, ParentId = _folder.Id };
         _libraryManager.GetItemById(first.ItemId).Returns(existing);
 
         var (change, _) = await _writer.WriteAsync(Connections.Default(), _folder, File("Renamed"), first, true, CancellationToken.None);
@@ -123,6 +126,56 @@ public sealed class ItemWriterWriteTests : IDisposable
         Assert.Equal(ItemChange.Updated, change);
         Assert.Equal("Renamed", existing.Name);
         await _libraryManager.Received(1).UpdateItemAsync(existing, _folder, ItemUpdateType.MetadataImport, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task APlainVideoAnEarlierVersionWrote_BecomesAMusicVideo_UnderTheSameId()
+    {
+        var (_, first) = await _writer.WriteAsync(Connections.Default(), _folder, File(), null, false, CancellationToken.None);
+        var existing = new Video { Id = first.ItemId, ParentId = _folder.Id };
+        ItemWriter.Apply(existing, File(), "ignored");
+        _libraryManager.GetItemById(first.ItemId).Returns(existing);
+        _libraryManager.ClearReceivedCalls();
+        _client.Calls.Clear();
+
+        // Removing the plain video removes its watch state, so the music video is given it back.
+        var watcher = new User("alice", "Default", "Default");
+        var idle = new User("bob", "Default", "Default");
+        _users.GetUsers().Returns([watcher, idle]);
+        var watched = new UserItemData { Key = "k", Played = true, IsFavorite = true, PlaybackPositionTicks = 1234 };
+        _userData.GetUserData(watcher, existing).Returns(watched);
+        _userData.GetUserData(idle, existing).Returns(new UserItemData { Key = "k" });
+
+        var (change, record) = await _writer.WriteAsync(Connections.Default(), _folder, File(), first, true, CancellationToken.None);
+
+        Assert.Equal(ItemChange.Updated, change);
+        Assert.Equal(first.ItemId, record.ItemId);
+        Received.InOrder(() =>
+        {
+            _userData.GetUserData(watcher, existing);
+            _libraryManager.DeleteItem(existing, Arg.Is<DeleteOptions>(options => !options.DeleteFileLocation), _folder, true);
+            _libraryManager.CreateItem(Arg.Is<BaseItem>(item => item is MusicVideo && item.Id == first.ItemId), _folder);
+            _userData.SaveUserData(watcher, Arg.Is<BaseItem>(item => item is MusicVideo && item.Id == first.ItemId), watched, UserDataSaveReason.Import, Arg.Any<CancellationToken>());
+        });
+        _userData.DidNotReceive().SaveUserData(idle, Arg.Any<BaseItem>(), Arg.Any<UserItemData>(), Arg.Any<UserDataSaveReason>(), Arg.Any<CancellationToken>());
+        Assert.Contains(_client.Calls, call => call.Path == "thumbnail/u1");
+    }
+
+    [Theory]
+    [InlineData(false, "MusicVideo", true)]
+    [InlineData(false, "Video", false)]
+    [InlineData(true, "Audio", true)]
+    [InlineData(true, "MusicVideo", false)]
+    public void AnItem_HasItsTypeOnlyAsAMusicVideoOrAudio(bool isAudio, string type, bool expected)
+    {
+        BaseItem item = type switch
+        {
+            "MusicVideo" => new MusicVideo(),
+            "Audio" => new MediaBrowser.Controller.Entities.Audio.Audio(),
+            _ => new Video()
+        };
+
+        Assert.Equal(expected, ItemWriter.HasItsType(item, new YtdlFile { Uid = "u1", Title = "Title", IsAudio = isAudio }));
     }
 
     [Fact]

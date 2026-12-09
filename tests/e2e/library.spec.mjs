@@ -72,6 +72,22 @@ test('playlists keep ytdl-material\'s order, and shared ones are named for their
     expect(Object.keys(await playlists(await session('bob')))).toEqual(['Bob Playlist (bob)']);
 });
 
+// jellyfin-web gives a Music Videos library Folders, Suggestions, Videos and Playlists views, and
+// no photo ones. Its Videos view asks for the library's music videos, and its Playlists view for
+// playlists with the library as their parent, which Jellyfin answers with those holding its items.
+test('the library has Videos and Playlists views, and no photo ones', async () => {
+    const expected = { alice: { videos: [...ALICE, ...BOB].sort(), playlists: ['Alice Channel', 'Alice Mix', 'Bob Playlist (bob)'] }, bob: { videos: BOB, playlists: ['Bob Playlist (bob)'] } };
+    for (const [name, want] of Object.entries(expected)) {
+        const who = await session(name);
+        const library = (await api(who, 'GET', `/UserViews?userId=${who.id}`)).Items.find(view => view.Name === 'YouTube');
+        expect(library.CollectionType).toBe('musicvideos');
+
+        const view = async types => (await api(who, 'GET', `/Items?userId=${who.id}&Recursive=true&parentId=${library.Id}&includeItemTypes=${types}`)).Items.map(item => item.Name).sort();
+        expect(await view('MusicVideo')).toEqual(want.videos);
+        expect(await view('Playlist')).toEqual(want.playlists);
+    }
+});
+
 // What a user sees, once synchronizations queued by the step before have run.
 const settlesTo = (read, expected) => expect.poll(read, { timeout: 60_000 }).toEqual(expected);
 
@@ -283,7 +299,7 @@ test('renaming the library keeps every item, its id and its watch state', async 
     // The old library must be gone from what users see, not only from the dashboard.
     const viewer = await session('alice');
     const views = await api(viewer, 'GET', `/UserViews?userId=${viewer.id}`);
-    expect(views.Items.filter(view => view.CollectionType === 'homevideos').map(view => view.Name)).toEqual(['Clips']);
+    expect(views.Items.filter(view => view.CollectionType === 'musicvideos').map(view => view.Name)).toEqual(['Clips']);
 });
 
 test('a library scan leaves the items where they are', async () => {

@@ -60,13 +60,23 @@ so a scan cannot import one as a photo.
 
 ### Its type and options
 
-It is a Home Videos library. Its page lays videos out by their thumbnails' own shape, search
-lists its items under Videos (`useVideoSearch`), and nothing treats them as movies with posters.
-Every metadata and image fetcher is off for `Video` and `Audio`, so ytdl-material is the only
-source of metadata; trickplay, chapter-image extraction, real-time monitoring, local metadata
-saving and subtitle downloads are off, because each would read every video in full or write next
-to files that do not exist. jellyfin-web draws a Home Videos library's "Recently Added" row with
-square cards; its own page keeps each thumbnail's shape.
+It is a Music Videos library, and its videos are `MusicVideo` items. jellyfin-web gives that type
+Folders, Suggestions, Videos and Playlists views and no photo views; its Playlists view lists the
+playlists that hold the library's videos. Its page lays videos out by their thumbnails' own shape,
+its "Recently Added" row on the home screen has wide cards, Play and Shuffle on the library play
+its videos, search lists its items under Videos (`mediaTypes=Video`), and nothing treats them as
+movies with posters. Every metadata and image fetcher is off for `MusicVideo`, `Video` and
+`Audio`, so ytdl-material is the only source of metadata; trickplay, chapter-image extraction,
+real-time monitoring, local metadata saving and subtitle downloads are off, because each would
+read every video in full or write next to files that do not exist.
+
+Earlier versions made a Home Videos library of plain `Video` items, whose views offer photos and
+photo albums and no playlists. Such a library is switched over in place: the library's item and
+the marker file in its folder both get the new type, so it keeps its id, its name and who may see
+it, and music videos get their fetchers turned off. A plain video is still there until the next
+pass over the catalog (an unchanged hash does not skip it while one is), which makes it again as a
+music video under the same id, its id being derived from `Video` either way. Removing it would
+take every user's watch state along, so that is read first and saved onto the music video.
 
 ### Renaming
 

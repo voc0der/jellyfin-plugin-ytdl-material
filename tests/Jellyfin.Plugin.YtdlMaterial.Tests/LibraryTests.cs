@@ -92,7 +92,7 @@ public class LibraryOptionsTests
         Assert.False(options.EnableChapterImageExtraction);
         Assert.False(options.SaveLocalMetadata);
         Assert.Empty(options.MetadataSavers!);
-        Assert.Equal(["Video", "Audio"], options.TypeOptions.Select(type => type.Type));
+        Assert.Equal(["MusicVideo", "Video", "Audio"], options.TypeOptions.Select(type => type.Type));
         Assert.All(options.TypeOptions, type =>
         {
             Assert.Empty(type.MetadataFetchers);

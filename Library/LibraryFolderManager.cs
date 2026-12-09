@@ -1,3 +1,4 @@
+using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.YtdlMaterial.Sync;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
@@ -26,14 +27,21 @@ public sealed record LibraryHandle(Folder Folder, string Name, bool Changed, str
 /// gives the library a new id, leaves every item, its id and its watch state where they were.
 /// </para>
 /// <para>
-/// It is a Home Videos library: its views show each video's thumbnail at its own shape rather than
-/// as a movie poster, its home row is wide, and search lists its items under Videos. Every
-/// metadata and image fetcher is off, so nothing but ytdl-material describes its items, and
-/// trickplay and chapter-image extraction are off, because each would read every video in full.
+/// It is a Music Videos library, and its videos are music videos: jellyfin-web gives that type
+/// Videos and Playlists views and no photo views, draws its home row with wide cards, and search
+/// lists its items under Videos. Every metadata and image fetcher is off, so nothing but
+/// ytdl-material describes its items, and trickplay and chapter-image extraction are off, because
+/// each would read every video in full.
+/// </para>
+/// <para>
+/// Earlier versions made a Home Videos library. Such a library is switched over in place, keeping
+/// its id, its name and who may see it.
 /// </para>
 /// </remarks>
 public class LibraryFolderManager
 {
+    private const string MusicVideoType = nameof(MusicVideo);
+
     private readonly ILibraryManager _libraryManager;
     private readonly PluginPaths _paths;
     private readonly LibraryRenamer _renamer;
@@ -61,15 +69,6 @@ public class LibraryFolderManager
     /// <returns>The options.</returns>
     internal static LibraryOptions CreateOptions(string folder)
     {
-        TypeOptions NoFetchers(string type) => new()
-        {
-            Type = type,
-            MetadataFetchers = [],
-            MetadataFetcherOrder = [],
-            ImageFetchers = [],
-            ImageFetcherOrder = []
-        };
-
         return new LibraryOptions
         {
             Enabled = true,
@@ -89,9 +88,23 @@ public class LibraryFolderManager
             MetadataSavers = [],
             SubtitleDownloadLanguages = [],
             SaveSubtitlesWithMedia = false,
-            TypeOptions = [NoFetchers("Video"), NoFetchers("Audio")]
+            TypeOptions = [NoFetchers(MusicVideoType), NoFetchers("Video"), NoFetchers("Audio")]
         };
     }
+
+    /// <summary>
+    /// Builds the options that turn every metadata and image fetcher off for one item type.
+    /// </summary>
+    /// <param name="type">The item type's name.</param>
+    /// <returns>The options.</returns>
+    internal static TypeOptions NoFetchers(string type) => new()
+    {
+        Type = type,
+        MetadataFetchers = [],
+        MetadataFetcherOrder = [],
+        ImageFetchers = [],
+        ImageFetcherOrder = []
+    };
 
     /// <summary>
     /// Makes sure the library exists, under the configured name, and finds its folder.
@@ -120,7 +133,7 @@ public class LibraryFolderManager
         if (library is null)
         {
             _logger.LogInformation("Creating the {Name} library", desiredName);
-            await _libraryManager.AddVirtualFolder(desiredName, CollectionTypeOptions.homevideos, CreateOptions(_paths.LibraryFolder), refreshLibrary: false).ConfigureAwait(false);
+            await _libraryManager.AddVirtualFolder(desiredName, CollectionTypeOptions.musicvideos, CreateOptions(_paths.LibraryFolder), refreshLibrary: false).ConfigureAwait(false);
             library = FindLibrary() ?? throw new InvalidOperationException("Jellyfin did not create the library.");
             created = true;
         }
@@ -148,6 +161,8 @@ public class LibraryFolderManager
             library = FindLibrary() ?? library;
         }
 
+        problem ??= await EnsureMusicVideosAsync(library, cancellationToken).ConfigureAwait(false);
+
         var folder = FindFolder();
         if (folder is null)
         {
@@ -157,6 +172,56 @@ public class LibraryFolderManager
         }
 
         return new LibraryHandle(folder, library.Name, created, problem);
+    }
+
+    /// <summary>
+    /// Makes a library an earlier version made as a Home Videos library a Music Videos library,
+    /// with every fetcher off for music videos.
+    /// </summary>
+    /// <param name="library">The library.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>Why it could not be done yet, or <c>null</c>.</returns>
+    private async Task<string?> EnsureMusicVideosAsync(VirtualFolderInfo library, CancellationToken cancellationToken)
+    {
+        var isMusicVideos = library.CollectionType == CollectionTypeOptions.musicvideos;
+        var hasOptions = library.LibraryOptions?.GetTypeOptions(MusicVideoType) is not null;
+        if (isMusicVideos && hasOptions)
+        {
+            return null;
+        }
+
+        if (!Guid.TryParse(library.ItemId, out var id) || _libraryManager.GetItemById(id) is not CollectionFolder collection)
+        {
+            return $"The {library.Name} library could not be made a Music Videos library yet. The next synchronization will try again.";
+        }
+
+        // Fetchers first: a music video Jellyfin refreshes must find nothing to ask.
+        if (!hasOptions)
+        {
+            var options = collection.GetLibraryOptions();
+            options.TypeOptions = [.. options.TypeOptions, NoFetchers(MusicVideoType)];
+            collection.UpdateLibraryOptions(options);
+        }
+
+        if (!isMusicVideos)
+        {
+            _logger.LogInformation("Making the {Name} library a Music Videos library, which has Videos and Playlists views", library.Name);
+
+            // Jellyfin keeps a library's type twice: on its item, where users' views read it and
+            // which nothing ever reads from disk again, and as the marker file in its folder, which
+            // the dashboard's list reads. The item comes first, so a failure in between leaves the
+            // marker as it was, and the next synchronization does both again.
+            collection.CollectionType = CollectionType.musicvideos;
+            await collection.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, cancellationToken).ConfigureAwait(false);
+            foreach (var marker in Directory.EnumerateFiles(collection.Path, "*.collection"))
+            {
+                File.Delete(marker);
+            }
+
+            await File.WriteAllBytesAsync(Path.Combine(collection.Path, "musicvideos.collection"), [], cancellationToken).ConfigureAwait(false);
+        }
+
+        return null;
     }
 
     /// <summary>

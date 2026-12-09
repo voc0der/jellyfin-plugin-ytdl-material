@@ -32,6 +32,7 @@ public sealed class SynchronizerTests : IDisposable
     private readonly AccessWriter _access;
     private readonly Synchronizer _synchronizer;
     private readonly HashSet<Guid> _present = [];
+    private readonly HashSet<Guid> _plainVideos = [];
     private readonly List<string> _files = ["a", "b"];
 
     public SynchronizerTests()
@@ -44,7 +45,7 @@ public sealed class SynchronizerTests : IDisposable
         _folders = Substitute.For<LibraryFolderManager>(_libraryManager, paths, Substitute.For<LibraryRenamer>(Substitute.For<IServiceProvider>(), new ListLogger<LibraryRenamer>()), new ListLogger<LibraryFolderManager>());
         _folders.EnsureAsync(default!, default, default).ReturnsForAnyArgs(Task.FromResult(new LibraryHandle(_folder, "YouTube", false, null)));
 
-        _items = Substitute.For<ItemWriter>(_libraryManager, Substitute.For<IChapterManager>(), _client, paths, links, new ListLogger<ItemWriter>());
+        _items = Substitute.For<ItemWriter>(_libraryManager, Substitute.For<IChapterManager>(), _client, paths, links, _userManager, Substitute.For<IUserDataManager>(), new ListLogger<ItemWriter>());
         _items.IdFor(default!).ReturnsForAnyArgs(call => IdOf(call.Arg<YtdlFile>().Uid));
         _items.WriteAsync(default!, default!, default!, default, default, default).ReturnsForAnyArgs(call =>
         {
@@ -63,7 +64,7 @@ public sealed class SynchronizerTests : IDisposable
         _access = Substitute.For<AccessWriter>(_userManager, _choices, new ListLogger<AccessWriter>());
         _access.ApplyAsync(default(IReadOnlyList<YtdlUser>)!, default!, default, default!).ReturnsForAnyArgs(Task.FromResult(0));
 
-        _libraryManager.GetItemIds(default!).ReturnsForAnyArgs(_ => _present.ToList());
+        _libraryManager.GetItemIds(default!).ReturnsForAnyArgs(call => call.Arg<InternalItemsQuery>().IncludeItemTypes is [Jellyfin.Data.Enums.BaseItemKind.Video] ? _plainVideos.ToList() : _present.ToList());
         _userManager.GetUsers().Returns([]);
 
         _client.Json["GET config"] = (_, _) => FakeYtdlClient.Parse("{\"success\":true,\"config_file\":{\"YtdlMaterial\":{\"Advanced\":{\"multi_user_mode\":false}}}}");
@@ -177,6 +178,18 @@ public sealed class SynchronizerTests : IDisposable
     {
         await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
         _present.Clear();
+
+        var summary = await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
+
+        Assert.True(summary!.CatalogRead);
+    }
+
+    [Fact]
+    public async Task APlainVideoAnEarlierVersionWrote_ReadsTheCatalogDespiteAnUnchangedHash()
+    {
+        // Only a pass over the catalog makes it a music video, which the library's views show.
+        await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
+        _plainVideos.Add(_present.First());
 
         var summary = await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
 
@@ -311,7 +324,7 @@ public sealed class PlaylistAudienceTests : IDisposable
         var links = new StreamLinks(() => "http://127.0.0.1:8096", new StreamSigner(paths, new ListLogger<StreamSigner>()));
         var folders = _folders = Substitute.For<LibraryFolderManager>(_libraryManager, paths, Substitute.For<LibraryRenamer>(Substitute.For<IServiceProvider>(), new ListLogger<LibraryRenamer>()), new ListLogger<LibraryFolderManager>());
         folders.EnsureAsync(default!, default, default).ReturnsForAnyArgs(Task.FromResult(new LibraryHandle(new Folder { Id = Guid.NewGuid() }, "YouTube", false, null)));
-        var items = _items = Substitute.For<ItemWriter>(_libraryManager, Substitute.For<IChapterManager>(), _client, paths, links, new ListLogger<ItemWriter>());
+        var items = _items = Substitute.For<ItemWriter>(_libraryManager, Substitute.For<IChapterManager>(), _client, paths, links, _userManager, Substitute.For<IUserDataManager>(), new ListLogger<ItemWriter>());
         items.WriteAsync(default!, default!, default!, default, default, default).ReturnsForAnyArgs(call =>
             Task.FromResult((ItemChange.Added, new ItemRecord { ItemId = Guid.NewGuid(), Owner = call.Arg<YtdlFile>().Owner })));
         _playlists = Substitute.For<PlaylistWriter>(Substitute.For<IPlaylistManager>(), _libraryManager, _client, paths, new ListLogger<PlaylistWriter>());

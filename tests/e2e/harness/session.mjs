@@ -27,7 +27,7 @@ export async function raw(who, method, path, init = {}) {
 }
 
 export async function videos(who) {
-    const result = await api(who, 'GET', `/Items?userId=${who.id}&Recursive=true&IncludeItemTypes=Video,Audio&Fields=Path,ProviderIds,Tags,Genres,Studios,PrimaryImageAspectRatio,Chapters,ExternalUrls,UserData`);
+    const result = await api(who, 'GET', `/Items?userId=${who.id}&Recursive=true&IncludeItemTypes=MusicVideo,Audio&Fields=Path,ProviderIds,Tags,Genres,Studios,PrimaryImageAspectRatio,Chapters,ExternalUrls,UserData`);
     return result.Items;
 }
 
