@@ -259,7 +259,30 @@ public sealed class PlaylistWriterTests : IDisposable
 
         Assert.False(unchanged);
         Assert.True(changed);
-        await _playlistManager.Received(1).UpdatePlaylist(Arg.Is<PlaylistUpdateRequest>(request => request.Ids!.SequenceEqual(new[] { ids["a"], ids["b"] }) && request.Public == true));
+
+        // The name and sharing go first and alone: replacing the items queues a refresh that reads
+        // the saved name back, so it must already be the new one.
+        Received.InOrder(async () =>
+        {
+            await _playlistManager.UpdatePlaylist(Arg.Is<PlaylistUpdateRequest>(request => request.Ids == null && request.Name == "Mix" && request.Public == true));
+            await _playlistManager.UpdatePlaylist(Arg.Is<PlaylistUpdateRequest>(request => request.Ids!.SequenceEqual(new[] { ids["a"], ids["b"] }) && request.Name == null));
+        });
+    }
+
+    [Fact]
+    public async Task APlaylistWhoseSharingChanged_IsUpdatedWithoutReplacingItsItems()
+    {
+        var ids = new Dictionary<string, Guid> { ["a"] = Guid.NewGuid() };
+        var playlist = new Playlist { Id = _playlistId, OwnerUserId = _owner, LinkedChildren = [new LinkedChild { ItemId = ids["a"] }] };
+        _libraryManager.GetItemById(_playlistId).Returns(playlist);
+        var (first, _) = await _writer.WriteAsync(Connections.Default(), Planned("a"), new PlaylistAudience(_owner, [], false), ids, false, new PlaylistRecord { PlaylistId = _playlistId, OwnerUserId = _owner }, CancellationToken.None);
+        _playlistManager.ClearReceivedCalls();
+
+        var (_, changed) = await _writer.WriteAsync(Connections.Default(), Planned("a"), new PlaylistAudience(_owner, [], true), ids, false, first, CancellationToken.None);
+
+        Assert.True(changed);
+        await _playlistManager.Received(1).UpdatePlaylist(Arg.Any<PlaylistUpdateRequest>());
+        await _playlistManager.Received(1).UpdatePlaylist(Arg.Is<PlaylistUpdateRequest>(request => request.Ids == null && request.Public == true));
     }
 
     [Fact]

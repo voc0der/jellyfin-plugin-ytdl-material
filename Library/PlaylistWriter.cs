@@ -110,18 +110,33 @@ public class PlaylistWriter
         else
         {
             playlistId = existing.Id;
-            if (!string.Equals(record!.Fingerprint, fingerprint, StringComparison.Ordinal)
-                || !existing.LinkedChildren.Select(child => child.ItemId ?? Guid.Empty).SequenceEqual(ids))
+            var sameItems = existing.LinkedChildren.Select(child => child.ItemId ?? Guid.Empty).SequenceEqual(ids);
+            if (!string.Equals(record!.Fingerprint, fingerprint, StringComparison.Ordinal) || !sameItems)
             {
+                // Name and sharing first, in an update of their own. An update that replaces the
+                // items also queues a metadata refresh, which reads the name back from the
+                // playlist's saved metadata: queued before a new name was saved, it can put the old
+                // one back. Renamed first, the saved name is already the new one, and a rename
+                // alone queues no refresh at all.
                 await _playlistManager.UpdatePlaylist(new PlaylistUpdateRequest
                 {
                     Id = playlistId,
                     UserId = audience.Owner,
                     Name = planned.Name,
-                    Ids = ids,
                     Users = shares.Select(user => new PlaylistUserPermissions(user, false)).ToArray(),
                     Public = audience.Public
                 }).ConfigureAwait(false);
+
+                if (!sameItems)
+                {
+                    await _playlistManager.UpdatePlaylist(new PlaylistUpdateRequest
+                    {
+                        Id = playlistId,
+                        UserId = audience.Owner,
+                        Ids = ids
+                    }).ConfigureAwait(false);
+                }
+
                 changed = true;
             }
         }
