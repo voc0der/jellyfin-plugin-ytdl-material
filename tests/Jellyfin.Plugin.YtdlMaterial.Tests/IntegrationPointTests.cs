@@ -19,6 +19,7 @@ using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Mvc.Routing;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 
 namespace Jellyfin.Plugin.YtdlMaterial.Tests;
@@ -355,5 +356,90 @@ public sealed class FilterTests : IDisposable
         var only = Assert.Single(info.MediaSources);
         Assert.False(only.SupportsTranscoding);
         Assert.Null(info.ErrorCode);
+    }
+
+    // The original was probed and the client cannot play it, which is when the filter asks
+    // ytdl-material for its H.264 copy.
+    private PlaybackInfoResponse UnplayableOriginal() => new()
+    {
+        MediaSources =
+        [
+            new MediaSourceInfo
+            {
+                Id = _itemId.ToString("N"),
+                MediaStreams = [new MediaStream { Type = MediaStreamType.Video, Codec = "av1" }],
+                SupportsDirectPlay = false,
+                SupportsDirectStream = false,
+                SupportsTranscoding = false
+            },
+            new MediaSourceInfo { Id = CompatibleSourceProvider.SourceIdFor(_itemId), SupportsDirectPlay = true }
+        ]
+    };
+
+    private async Task RunPlaybackInfo(PlaybackPreparer preparer, PlaybackInfoResponse info, ListLogger<PlaybackInfoFilter>? logger = null)
+    {
+        var filter = new PlaybackInfoFilter(_store, preparer, new YtdlSecretSource(_ => null, _ => string.Empty), logger ?? new ListLogger<PlaybackInfoFilter>());
+        var context = new ResultExecutingContext(Context(PlaybackInfoFilter.Route, _itemId), [], new ObjectResult(info), null!);
+        await filter.OnResultExecutionAsync(context, () => Task.FromResult(new ResultExecutedContext(context, [], context.Result, null!)));
+    }
+
+    private static PluginConfiguration Connected() => new() { YtdlUrl = "http://ytdl.example:17442", AdminApiKey = "ytdl_admin_test-key" };
+
+    [Fact]
+    public async Task PlaybackInfo_UnplayableOriginal_WithoutAConnection_ReportsNoCompatibleStream()
+    {
+        var preparer = new CannedPreparer(new PreparedCopy(new Uri("http://ytdl.example/copy"), null));
+        var info = UnplayableOriginal();
+
+        await RunPlaybackInfo(preparer, info);
+
+        // The address and key are checked before ytdl-material is asked anything.
+        Assert.Empty(preparer.Asked);
+        Assert.Empty(info.MediaSources);
+        Assert.Equal(PlaybackErrorCode.NoCompatibleStream, info.ErrorCode);
+    }
+
+    [Fact]
+    public async Task PlaybackInfo_UnplayableOriginal_OffersYtdlsCopyFirst()
+    {
+        PluginTestHost.WithConfiguration(Connected());
+        var preparer = new CannedPreparer(new PreparedCopy(new Uri("http://ytdl.example/copy"), null));
+        var info = UnplayableOriginal();
+
+        await RunPlaybackInfo(preparer, info);
+
+        var asked = Assert.Single(preparer.Asked);
+        Assert.Equal(("u1", "alice"), asked);
+        Assert.Equal(CompatibleSourceProvider.SourceIdFor(_itemId), info.MediaSources[0].Id);
+        Assert.All(info.MediaSources, source => Assert.False(source.SupportsTranscoding));
+        Assert.Null(info.ErrorCode);
+    }
+
+    [Fact]
+    public async Task PlaybackInfo_UnplayableOriginal_CopyUnavailable_LogsWhyAndDropsTheCopy()
+    {
+        PluginTestHost.WithConfiguration(Connected());
+        var preparer = new CannedPreparer(new PreparedCopy(null, "ytdl-material could not make its copy."));
+        var logger = new ListLogger<PlaybackInfoFilter>();
+        var info = UnplayableOriginal();
+
+        await RunPlaybackInfo(preparer, info, logger);
+
+        Assert.Single(preparer.Asked);
+        Assert.DoesNotContain(info.MediaSources, source => source.Id == CompatibleSourceProvider.SourceIdFor(_itemId));
+        Assert.Equal(PlaybackErrorCode.NoCompatibleStream, info.ErrorCode);
+        Assert.Contains(logger.Entries, entry => entry.Level == LogLevel.Warning
+            && entry.Message.Contains("could not make its copy", StringComparison.Ordinal));
+    }
+
+    private sealed class CannedPreparer(PreparedCopy answer) : PlaybackPreparer(new FakeYtdlClient(), new ListLogger<PlaybackPreparer>())
+    {
+        public List<(string Uid, string? Owner)> Asked { get; } = new();
+
+        public override Task<PreparedCopy> PrepareAsync(YtdlConnection connection, string uid, string? owner, TimeSpan timeout, CancellationToken cancellationToken)
+        {
+            Asked.Add((uid, owner));
+            return Task.FromResult(answer);
+        }
     }
 }

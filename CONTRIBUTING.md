@@ -45,6 +45,9 @@ The coverage badge in the README is a **manually updated** number, measured the 
 other plugins in this family: coverlet's overall line rate of a Release test run, with no
 exclusions. Refresh it in the same commit as any change that moves it meaningfully.
 
+Lint fails when that line coverage is below **95%** (`coverage-minimum` in
+`.github/workflows/lint.yml`), counted from the same Release run without rounding.
+
 ```bash
 dotnet test tests/Jellyfin.Plugin.YtdlMaterial.Tests \
   --configuration Release \
