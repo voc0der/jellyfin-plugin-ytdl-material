@@ -3,6 +3,7 @@ using Jellyfin.Plugin.YtdlMaterial.Api;
 using Jellyfin.Plugin.YtdlMaterial.Configuration;
 using Jellyfin.Plugin.YtdlMaterial.Playback;
 using Jellyfin.Plugin.YtdlMaterial.Sync;
+using Jellyfin.Plugin.YtdlMaterial.Ytdl;
 using MediaBrowser.Common.Net;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Configuration;
@@ -404,5 +405,65 @@ public class PlaybackPreparerTests
         await preparer.PrepareAsync(Connections.Default(), "u1", null, TimeSpan.FromSeconds(5), CancellationToken.None);
 
         Assert.Single(links);
+    }
+
+    [Fact]
+    public async Task AnUnexpectedAnswer_IsReported_AndItsLinkIsNotReused()
+    {
+        var links = new List<int>();
+        var preparer = new PlaybackPreparer(Server(_ => HttpStatusCode.NotFound, links), new ListLogger<PlaybackPreparer>());
+
+        var prepared = await preparer.PrepareAsync(Connections.Default(), "u1", null, TimeSpan.FromSeconds(5), CancellationToken.None);
+        await preparer.PrepareAsync(Connections.Default(), "u1", null, TimeSpan.FromSeconds(5), CancellationToken.None);
+
+        Assert.Null(prepared.Link);
+        Assert.Equal("ytdl-material answered HTTP 404 for its copy.", prepared.Problem);
+        Assert.Equal(2, links.Count);
+    }
+
+    [Fact]
+    public async Task NoLinkFromYtdlMaterial_IsReportedNotThrown()
+    {
+        var client = new FakeYtdlClient();
+        client.Json["POST createPlaybackLink"] = (_, _) => throw new YtdlConnectionException("ytdl-material could not be reached.", null);
+        var preparer = new PlaybackPreparer(client, new ListLogger<PlaybackPreparer>());
+
+        var prepared = await preparer.PrepareAsync(Connections.Default(), "u1", null, TimeSpan.FromSeconds(5), CancellationToken.None);
+
+        Assert.Null(prepared.Link);
+        Assert.Equal("ytdl-material could not be reached.", prepared.Problem);
+        Assert.Empty(client.Streams);
+    }
+
+    [Fact]
+    public async Task ACopyThatCannotBeChecked_IsReportedNotThrown()
+    {
+        var client = Server(_ => HttpStatusCode.OK);
+        client.Stream = (_, _) => throw new YtdlConnectionException("ytdl-material stopped answering.", null);
+        var preparer = new PlaybackPreparer(client, new ListLogger<PlaybackPreparer>());
+
+        var prepared = await preparer.PrepareAsync(Connections.Default(), "u1", null, TimeSpan.FromSeconds(5), CancellationToken.None);
+
+        Assert.Null(prepared.Link);
+        Assert.Equal("ytdl-material stopped answering.", prepared.Problem);
+    }
+
+    // ytdl-material holds a bounded number of playback links and answers 503 while they are all
+    // in use, so a full pool is waited out rather than reported straight away.
+    [Fact]
+    public async Task AFullLinkPool_IsWaitedOut()
+    {
+        var client = Server(_ => HttpStatusCode.OK);
+        var answer = client.Json["POST createPlaybackLink"];
+        var asked = 0;
+        client.Json["POST createPlaybackLink"] = (library, body) => ++asked == 1
+            ? throw new YtdlApiException(HttpStatusCode.ServiceUnavailable, "no playback links to spare")
+            : answer(library, body);
+        var preparer = new PlaybackPreparer(client, new ListLogger<PlaybackPreparer>());
+
+        var prepared = await preparer.PrepareAsync(Connections.Default(), "u1", null, TimeSpan.FromSeconds(30), CancellationToken.None);
+
+        Assert.NotNull(prepared.Link);
+        Assert.Equal(2, asked);
     }
 }

@@ -164,6 +164,55 @@ public sealed class StreamControllerTests : IDisposable
 
         Assert.Equal(503, Assert.IsType<StatusCodeResult>(result).StatusCode);
     }
+
+    [Fact]
+    public async Task NotSetUp_NothingStreams()
+    {
+        PluginTestHost.WithConfiguration(new PluginConfiguration());
+
+        var result = await Controller().GetStream("u1", "original", _signer.Sign(StreamVariant.Original, "u1"));
+
+        Assert.Equal(503, Assert.IsType<StatusCodeResult>(result).StatusCode);
+        Assert.Empty(_client.Streams);
+    }
+
+    [Fact]
+    public async Task AnUnreachableYtdlMaterial_IsABadGateway()
+    {
+        _client.Stream = (_, _) => throw new YtdlConnectionException("ytdl-material could not be reached.", null);
+
+        var result = await Controller().GetStream("u1", "original", _signer.Sign(StreamVariant.Original, "u1"));
+
+        Assert.Equal(502, Assert.IsType<StatusCodeResult>(result).StatusCode);
+    }
+
+    [Fact]
+    public async Task ACopyYtdlMaterialCannotMake_IsUnavailable()
+    {
+        // No createPlaybackLink answer: ytdl-material refuses the link.
+        var result = await Controller().GetStream("u1", "compatible", _signer.Sign(StreamVariant.Compatible, "u1"));
+
+        Assert.Equal(503, Assert.IsType<StatusCodeResult>(result).StatusCode);
+        Assert.Empty(_client.Streams);
+    }
+
+    // ytdl-material forgets its links when it restarts. The forgotten link must not be kept, or
+    // every later request for the copy would fail the same way until it expired.
+    [Fact]
+    public async Task ACopyLinkYtdlMaterialRejects_IsDropped()
+    {
+        var token = new string('t', 43);
+        _client.Json["POST createPlaybackLink"] = (_, _) => FakeYtdlClient.Parse("{\"stream_path\":\"/api/stream?uid=u1&playback_token=" + token + "\",\"expires_at\":" + DateTimeOffset.UtcNow.AddHours(6).ToUnixTimeMilliseconds() + "}");
+        _client.Stream = (_, method) => method == HttpMethod.Head ? Media(HttpStatusCode.OK, []) : new HttpResponseMessage(HttpStatusCode.Forbidden);
+        var controller = Controller();
+
+        var first = await controller.GetStream("u1", "compatible", _signer.Sign(StreamVariant.Compatible, "u1"));
+        var second = await controller.GetStream("u1", "compatible", _signer.Sign(StreamVariant.Compatible, "u1"));
+
+        Assert.Equal(503, Assert.IsType<StatusCodeResult>(first).StatusCode);
+        Assert.Equal(503, Assert.IsType<StatusCodeResult>(second).StatusCode);
+        Assert.Equal(2, _client.Calls.Count(call => call.Path == "createPlaybackLink"));
+    }
 }
 
 [Collection("PluginInstance")]
@@ -253,6 +302,48 @@ public sealed class YtdlMaterialControllerTests : IDisposable
 
         Assert.False(result.Ok);
         Assert.Equal("fail", Assert.Single(result.Checks).Result);
+    }
+
+    [Fact]
+    public async Task Test_AnEmptyLibrary_HasNothingToTestPlaybackWith()
+    {
+        PluginTestHost.WithConfiguration(new PluginConfiguration());
+        _client.Json["POST getAllFiles"] = (_, _) => FakeYtdlClient.Parse("{\"files\":[],\"file_count\":0}");
+
+        var result = (await Controller().TestConnection(new TestConnectionRequest { Url = "http://ytdl:17442", ApiKey = "ytdl_admin_test" }, CancellationToken.None)).Value!;
+
+        var playback = Assert.Single(result.Checks, check => check.Name == "Playback");
+        Assert.Equal("info", playback.Result);
+        Assert.Empty(_client.Streams);
+    }
+
+    [Fact]
+    public async Task Test_ReportsAStreamEndpointThatRefuses()
+    {
+        PluginTestHost.WithConfiguration(new PluginConfiguration());
+        _client.Stream = (_, _) => new HttpResponseMessage(HttpStatusCode.Forbidden);
+
+        var result = (await Controller().TestConnection(new TestConnectionRequest { Url = "http://ytdl:17442", ApiKey = "ytdl_admin_test" }, CancellationToken.None)).Value!;
+
+        Assert.False(result.Ok);
+        var playback = Assert.Single(result.Checks, check => check.Name == "Playback");
+        Assert.Equal("fail", playback.Result);
+        Assert.Contains("HTTP 403", playback.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(_client.Calls, call => call.Path == "createPlaybackLink");
+    }
+
+    [Fact]
+    public async Task Test_ReportsYtdlMaterialFailingPartWay()
+    {
+        PluginTestHost.WithConfiguration(new PluginConfiguration());
+        _client.Json["POST getAllFiles"] = (_, _) => throw new YtdlConnectionException("ytdl-material stopped answering.", null);
+
+        var result = (await Controller().TestConnection(new TestConnectionRequest { Url = "http://ytdl:17442", ApiKey = "ytdl_admin_test" }, CancellationToken.None)).Value!;
+
+        Assert.False(result.Ok);
+        var api = Assert.Single(result.Checks, check => check.Name == "API");
+        Assert.Equal("fail", api.Result);
+        Assert.Equal("ytdl-material stopped answering.", api.Message);
     }
 
     [Fact]

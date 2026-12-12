@@ -14,6 +14,7 @@ using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Playlists;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
+using NSubstitute.Extensions;
 
 namespace Jellyfin.Plugin.YtdlMaterial.Tests;
 
@@ -281,6 +282,94 @@ public sealed class SynchronizerTests : IDisposable
         Assert.Single(summary!.Warnings);
         Assert.Equal(["a", "b", "c"], _store.Load().Items.Keys.Order());
         Assert.Null(_store.Load().LibraryHash);
+    }
+
+    [Fact]
+    public async Task AnItemThatCannotBeRemoved_IsKept_AndTheNextSynchronizationTriesAgain()
+    {
+        await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
+        _files.Remove("b");
+        _items.Configure().Remove(default!, default!, default!).ThrowsForAnyArgs(new IOException("in use"));
+
+        var summary = await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
+
+        Assert.Equal(0, summary!.Removed);
+        Assert.Single(summary.Warnings);
+        Assert.Equal(["a", "b"], _store.Load().Items.Keys.Order());
+    }
+
+    [Fact]
+    public async Task UpdatedAndRestoredItems_AreCountedApart()
+    {
+        await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
+        _files.Add("c");
+        _items.Configure().WriteAsync(default!, default!, default!, default, default, default).ReturnsForAnyArgs(call =>
+        {
+            var uid = call.Arg<YtdlFile>().Uid;
+            var change = uid switch { "a" => ItemChange.Updated, "b" => ItemChange.Restored, _ => ItemChange.Added };
+            return Task.FromResult((change, new ItemRecord { ItemId = IdOf(uid), Fingerprint = "f" }));
+        });
+
+        var summary = await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
+
+        Assert.Equal(1, summary!.Added);
+        Assert.Equal(1, summary.Updated);
+        Assert.Equal(1, summary.Restored);
+    }
+
+    [Fact]
+    public async Task APlaylistGoneUpstream_IsRemoved()
+    {
+        var first = await SynchronizeOnePlaylist();
+        _client.Json["POST getPlaylists"] = (_, _) => FakeYtdlClient.Parse("{\"playlists\":[]}");
+        _files.Add("c");
+
+        await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
+
+        _playlists.Received(1).Remove(Arg.Is<PlaylistRecord>(record => record.PlaylistId == first.PlaylistId));
+        Assert.Empty(_store.Load().Playlists);
+    }
+
+    [Fact]
+    public async Task APlaylistThatCannotBeRemoved_IsKept_AndTheNextSynchronizationTriesAgain()
+    {
+        var first = await SynchronizeOnePlaylist();
+        _client.Json["POST getPlaylists"] = (_, _) => FakeYtdlClient.Parse("{\"playlists\":[]}");
+        _files.Add("c");
+        _playlists.When(writer => writer.Remove(Arg.Any<PlaylistRecord>())).Throw(new IOException("in use"));
+
+        await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
+
+        Assert.Equal(first.PlaylistId, Assert.Single(_store.Load().Playlists).Value.PlaylistId);
+    }
+
+    [Fact]
+    public async Task APlaylistThatCannotBeWritten_KeepsWhatItWas_AndIsReported()
+    {
+        var first = await SynchronizeOnePlaylist();
+        _files.Add("c");
+        _playlists.WriteAsync(default!, default!, default!, default!, default, default, default)
+            .ThrowsAsyncForAnyArgs(new IOException("disk full"));
+
+        var summary = await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
+
+        Assert.Contains("Could not write the playlist \"Mix\".", summary!.Warnings);
+        Assert.Equal(first.PlaylistId, Assert.Single(_store.Load().Playlists).Value.PlaylistId);
+        _playlists.DidNotReceiveWithAnyArgs().Remove(default!);
+    }
+
+    // Without filtering, a playlist is public and belongs to an administrator, so one must exist.
+    private async Task<PlaylistRecord> SynchronizeOnePlaylist()
+    {
+        var admin = new Jellyfin.Database.Implementations.Entities.User("admin", "Default", "Default") { Id = Guid.NewGuid() };
+        admin.SetPermission(Jellyfin.Database.Implementations.Enums.PermissionKind.IsAdministrator, true);
+        _userManager.GetUsers().Returns([admin]);
+        _client.Json["POST getPlaylists"] = (_, _) => FakeYtdlClient.Parse("{\"playlists\":[{\"id\":\"p\",\"name\":\"Mix\",\"uids\":[\"a\"]}]}");
+        _playlists.WriteAsync(default!, default!, default!, default!, default, default, default)
+            .ReturnsForAnyArgs(_ => Task.FromResult((new PlaylistRecord { PlaylistId = Guid.NewGuid() }, true)));
+
+        await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
+        return Assert.Single(_store.Load().Playlists).Value;
     }
 
     [Fact]
