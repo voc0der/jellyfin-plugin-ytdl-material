@@ -2,6 +2,8 @@ using Jellyfin.Data.Events.Users;
 using Jellyfin.Plugin.YtdlMaterial.Configuration;
 using Jellyfin.Plugin.YtdlMaterial.Library;
 using Jellyfin.Plugin.YtdlMaterial.Sync;
+using Jellyfin.Plugin.YtdlMaterial.Ytdl;
+using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Events;
 using Microsoft.AspNetCore.Mvc;
@@ -131,5 +133,34 @@ public class PluginConfigurationTests
     public void LibraryName_IsBounded()
     {
         Assert.Equal(PluginConfiguration.MaximumLibraryNameLength, new PluginConfiguration { LibraryName = new string('x', 500) }.GetLibraryName().Length);
+    }
+    [Fact]
+    public void Paths_KeepEverythingUnderJellyfinsDataFolder()
+    {
+        var applicationPaths = Substitute.For<IApplicationPaths>();
+        applicationPaths.DataPath.Returns("/config/data");
+
+        var paths = new PluginPaths(applicationPaths);
+
+        Assert.Equal(Path.Join("/config/data", "ytdl-material"), paths.Root);
+    }
+
+    // Jellyfin stores a task's triggers under its key, so a new key would drop the schedule.
+    [Fact]
+    public async Task SynchronizeTask_KeepsItsKey_AndRunsWithTheSavedSettings()
+    {
+        PluginTestHost.WithConfiguration(new PluginConfiguration());
+        var synchronizer = Substitute.For<Synchronizer>(
+            new YtdlSecretSource(_ => null, _ => string.Empty),
+            null!, null!, null!, null!, null!, null!, null!, null!, null!, new ListLogger<Synchronizer>());
+        var task = new SynchronizeTask(synchronizer);
+
+        await task.ExecuteAsync(new Progress<double>(), CancellationToken.None);
+
+        await synchronizer.Received(1).RunAsync(Plugin.Instance!.Configuration, Arg.Any<IProgress<double>>(), CancellationToken.None);
+        Assert.Equal("YtdlMaterialSynchronize", task.Key);
+        Assert.Equal("ytdl-material", task.Category);
+        Assert.False(string.IsNullOrWhiteSpace(task.Name));
+        Assert.False(string.IsNullOrWhiteSpace(task.Description));
     }
 }
