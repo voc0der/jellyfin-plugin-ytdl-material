@@ -1,4 +1,6 @@
 using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 using Jellyfin.Plugin.YtdlMaterial.Ytdl;
 
@@ -16,6 +18,146 @@ public class YtdlClientTests
         Assert.False(handler.AllowAutoRedirect);
         Assert.Equal(DecompressionMethods.None, handler.AutomaticDecompression);
         Assert.NotNull(handler.SslOptions.RemoteCertificateValidationCallback);
+    }
+
+    // A real socket, because the exception a broken-off body raises comes from the content
+    // stream of the real handler: HttpIOException, an IOException, not an HttpRequestException.
+    [Fact]
+    public async Task GetJson_AnAnswerThatBreaksOffIsAConnectionError()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var server = Task.Run(async () =>
+        {
+            using var socket = await listener.AcceptSocketAsync();
+            await socket.ReceiveAsync(new byte[4096]);
+            await socket.SendAsync(Encoding.ASCII.GetBytes(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{\"files\":["));
+            socket.Shutdown(SocketShutdown.Both);
+        });
+        try
+        {
+            var client = new YtdlClient(new HttpClient(), new ListLogger<YtdlClient>());
+            var connection = YtdlConnection.Create("http://127.0.0.1:" + port, "ytdl_admin_test");
+
+            var error = await Assert.ThrowsAsync<YtdlConnectionException>(
+                () => client.GetJsonAsync(connection, "config", null, Timeout, CancellationToken.None));
+
+            Assert.Equal("ytdl-material stopped answering part way through.", error.Message);
+            await server;
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task GetJson_AnAnswerThatStallsPartWayHitsTheTimeout()
+    {
+        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StreamContent(new StallingStream()) { Headers = { ContentType = new("application/json") } }
+        });
+        var client = new YtdlClient(new HttpClient(handler), new ListLogger<YtdlClient>());
+
+        var error = await Assert.ThrowsAsync<YtdlConnectionException>(
+            () => client.GetJsonAsync(Connections.Default(), "config", null, TimeSpan.FromMilliseconds(100), CancellationToken.None));
+
+        Assert.Equal("ytdl-material did not answer within 1 second.", error.Message);
+    }
+
+    [Fact]
+    public async Task GetJson_HeadersThatNeverComeHitTheTimeout()
+    {
+        var handler = new StubHandler(async (_, token) =>
+        {
+            await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, token);
+            return StubHandler.Json("{}");
+        });
+        var client = new YtdlClient(new HttpClient(handler), new ListLogger<YtdlClient>());
+
+        var error = await Assert.ThrowsAsync<YtdlConnectionException>(
+            () => client.GetJsonAsync(Connections.Default(), "config", null, TimeSpan.FromSeconds(1.5), CancellationToken.None));
+
+        Assert.Equal("ytdl-material did not answer within 2 seconds.", error.Message);
+    }
+
+    // Without a Content-Length the bound can only be enforced while reading.
+    [Fact]
+    public async Task GetJson_AnAnswerWithoutALengthThatOutgrowsTheBoundIsRefused()
+    {
+        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StreamContent(new EndlessSpaces()) { Headers = { ContentType = new("application/json") } }
+        });
+        var client = new YtdlClient(new HttpClient(handler), new ListLogger<YtdlClient>());
+
+        var error = await Assert.ThrowsAsync<YtdlApiException>(
+            () => client.GetJsonAsync(Connections.Default(), "config", null, Timeout, CancellationToken.None));
+
+        Assert.Contains("more data than the plugin accepts", error.Message, StringComparison.Ordinal);
+    }
+
+    private sealed class EndlessSpaces : Stream
+    {
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            Array.Fill(buffer, (byte)' ', offset, count);
+            return count;
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class StallingStream : Stream
+    {
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, cancellationToken);
+            return 0;
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     [Fact]
