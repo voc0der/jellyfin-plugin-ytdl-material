@@ -52,6 +52,28 @@ public sealed class LibraryFolderManagerTests : IDisposable
 
     private LibraryFolderManager Manager() => new(_libraryManager, _paths, _renamer, new ListLogger<LibraryFolderManager>());
 
+    [Fact]
+    public void ThePlaylistOnlyFolder_IsMadeOnce_UnderTheRoot_AtAPathNoScanRemoves()
+    {
+        BaseItem.LibraryManager = _libraryManager;
+        var id = Guid.NewGuid();
+        _libraryManager.GetNewItemId(LibraryFolderManager.PlaylistOnlyFolderPath, typeof(Folder)).Returns(id);
+        var manager = Manager();
+
+        Assert.Null(manager.FindPlaylistOnlyFolder());
+        var folder = manager.EnsurePlaylistOnlyFolder();
+
+        Assert.Equal(id, folder.Id);
+        Assert.Equal(_root.Id, folder.ParentId);
+        Assert.Equal("ytdl-material://playlists-only", folder.Path);
+        Assert.DoesNotContain(folder.Path, _libraries.SelectMany(library => library.Locations));
+        _libraryManager.Received(1).CreateItem(folder, _root);
+
+        _libraryManager.GetItemById(id).Returns(folder);
+        Assert.Same(folder, manager.EnsurePlaylistOnlyFolder());
+        _libraryManager.Received(1).CreateItem(Arg.Any<BaseItem>(), Arg.Any<BaseItem>());
+    }
+
     // A library as this version makes it.
     private VirtualFolderInfo Library(string name, string? location = null) => new()
     {

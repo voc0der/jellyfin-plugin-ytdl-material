@@ -436,6 +436,54 @@ public sealed class SynchronizerTests : IDisposable
         }
     }
 
+    private Folder ServeSongs()
+    {
+        var outside = new Folder { Id = Guid.NewGuid() };
+        _folders.EnsurePlaylistOnlyFolder().Returns(outside);
+        _files.AddRange(["listed", "loose"]);
+        _client.Json["POST getAllFiles"] = (_, _) => FakeYtdlClient.Parse(JsonSerializer.Serialize(new { files = _files.Select(uid => new { uid, title = uid, isAudio = uid is "listed" or "loose" }), file_count = _files.Count }));
+        _client.Json["POST getPlaylists"] = (_, _) => FakeYtdlClient.Parse("{\"playlists\":[{\"id\":\"p\",\"name\":\"Songs\",\"uids\":[\"listed\",\"a\"]}]}");
+        return outside;
+    }
+
+    [Fact]
+    public async Task AudioKeptToPlaylists_IsWrittenOutsideTheLibrary_AndThereCountsAsInPlace()
+    {
+        var outside = ServeSongs();
+        var settings = Settings;
+        settings.ImportAudio = true;
+
+        await _synchronizer.RunAsync(settings, new Progress<double>(), CancellationToken.None);
+
+        await _items.Received(1).WriteAsync(Arg.Any<YtdlConnection>(), outside, Arg.Is<YtdlFile>(file => file.Uid == "listed"), Arg.Any<ItemRecord?>(), Arg.Any<bool>(), Arg.Any<CancellationToken>());
+        await _items.Received(1).WriteAsync(Arg.Any<YtdlConnection>(), _folder, Arg.Is<YtdlFile>(file => file.Uid == "a"), Arg.Any<ItemRecord?>(), Arg.Any<bool>(), Arg.Any<CancellationToken>());
+        Assert.Equal(["a", "b", "listed"], _store.Load().Items.Keys.Order());
+        _libraryManager.Received().GetItemIds(Arg.Is<InternalItemsQuery>(query => query.ParentId == outside.Id));
+
+        // Next time the folder is found, not made, and what is in it counts as in place.
+        _folders.FindPlaylistOnlyFolder().Returns(outside);
+        var summary = await _synchronizer.RunAsync(settings, new Progress<double>(), CancellationToken.None);
+
+        Assert.False(summary!.CatalogRead);
+        _folders.Received(1).EnsurePlaylistOnlyFolder();
+    }
+
+    [Fact]
+    public async Task AudioNotKeptToPlaylists_IsInTheLibrary_AndNoFolderIsMade()
+    {
+        ServeSongs();
+        var settings = Settings;
+        settings.ImportAudio = true;
+        settings.AudioOnlyInPlaylists = false;
+
+        await _synchronizer.RunAsync(settings, new Progress<double>(), CancellationToken.None);
+
+        await _items.Received(1).WriteAsync(Arg.Any<YtdlConnection>(), _folder, Arg.Is<YtdlFile>(file => file.Uid == "loose"), Arg.Any<ItemRecord?>(), Arg.Any<bool>(), Arg.Any<CancellationToken>());
+        await _items.DidNotReceive().WriteAsync(Arg.Any<YtdlConnection>(), Arg.Is<Folder>(folder => folder != _folder), Arg.Any<YtdlFile>(), Arg.Any<ItemRecord?>(), Arg.Any<bool>(), Arg.Any<CancellationToken>());
+        Assert.Equal(["a", "b", "listed", "loose"], _store.Load().Items.Keys.Order());
+        _folders.DidNotReceive().EnsurePlaylistOnlyFolder();
+    }
+
     [Fact]
     public void Describe_NeverLeaksAnUnexpectedException()
     {

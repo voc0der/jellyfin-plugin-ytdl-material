@@ -59,6 +59,7 @@ public class PluginConfiguration : BasePluginConfiguration
         ImportStandaloneVideos = true;
         ImportSubscriptions = true;
         ImportAudio = false;
+        AudioOnlyInPlaylists = true;
         ImportShorts = true;
         SyncDeletions = true;
         AllowYtdlTranscoding = true;
@@ -130,6 +131,17 @@ public class PluginConfiguration : BasePluginConfiguration
     /// Gets or sets a value indicating whether audio-only downloads are imported alongside videos.
     /// </summary>
     public bool ImportAudio { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether imported audio-only files are kept out of the
+    /// library and reached only through the playlists that hold them.
+    /// </summary>
+    /// <remarks>
+    /// The library then lists videos alone, in every client, while a playlist of songs still plays
+    /// them. An audio-only file no playlist holds could not be reached at all, so it is not imported.
+    /// Only counts while <see cref="ImportAudio"/> is on.
+    /// </remarks>
+    public bool AudioOnlyInPlaylists { get; set; }
 
     /// <summary>
     /// Gets or sets a value indicating whether YouTube Shorts are imported.

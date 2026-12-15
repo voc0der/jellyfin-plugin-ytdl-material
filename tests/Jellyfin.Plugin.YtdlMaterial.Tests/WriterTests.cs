@@ -226,6 +226,60 @@ public sealed class ItemWriterWriteTests : IDisposable
     }
 
     [Fact]
+    public async Task AnItemInTheOtherFolder_MovesUnderTheSameId_AndBothFoldersReadTheirChildrenAgain()
+    {
+        var song = File() with { IsAudio = true };
+        var (_, first) = await _writer.WriteAsync(Connections.Default(), _folder, song, null, false, CancellationToken.None);
+        var existing = new MediaBrowser.Controller.Entities.Audio.Audio { Id = first.ItemId, ParentId = _folder.Id };
+        _libraryManager.GetItemById(first.ItemId).Returns(existing);
+        var outside = new Folder { Id = Guid.NewGuid() };
+        _libraryManager.GetItemById(outside.Id).Returns(outside);
+        _folder.Children = [existing];
+        outside.Children = [];
+
+        var (change, record) = await _writer.WriteAsync(Connections.Default(), outside, song, first, true, CancellationToken.None);
+
+        Assert.Equal(ItemChange.Updated, change);
+        Assert.Equal(first.ItemId, record.ItemId);
+        Assert.Equal(outside.Id, existing.ParentId);
+        await _libraryManager.Received(1).UpdateItemAsync(existing, outside, ItemUpdateType.MetadataImport, Arg.Any<CancellationToken>());
+        var children = typeof(Folder).GetField("_children", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        Assert.Null(children.GetValue(_folder));
+        Assert.Null(children.GetValue(outside));
+    }
+
+    [Fact]
+    public async Task AnItemWithNoFolder_IsPutInItsFolder()
+    {
+        var (_, first) = await _writer.WriteAsync(Connections.Default(), _folder, File(), null, false, CancellationToken.None);
+        var existing = new MusicVideo { Id = first.ItemId };
+        _libraryManager.GetItemById(first.ItemId).Returns(existing);
+
+        var (change, _) = await _writer.WriteAsync(Connections.Default(), _folder, File(), first, true, CancellationToken.None);
+
+        Assert.Equal(ItemChange.Updated, change);
+        Assert.Equal(_folder.Id, existing.ParentId);
+        _libraryManager.DidNotReceive().GetItemById(Guid.Empty);
+    }
+
+    [Fact]
+    public void Remove_TellsTheFolderTheItemIsIn()
+    {
+        var outside = new Folder { Id = Guid.NewGuid() };
+        _libraryManager.GetItemById(outside.Id).Returns(outside);
+        var song = new MediaBrowser.Controller.Entities.Audio.Audio { Id = Guid.NewGuid(), ParentId = outside.Id };
+        var stray = new Video { Id = Guid.NewGuid(), ParentId = Guid.NewGuid() };
+        _libraryManager.GetItemById(song.Id).Returns(song);
+        _libraryManager.GetItemById(stray.Id).Returns(stray);
+
+        Assert.True(_writer.Remove("u1", new ItemRecord { ItemId = song.Id }, _folder));
+        Assert.True(_writer.Remove("u2", new ItemRecord { ItemId = stray.Id }, _folder));
+
+        _libraryManager.Received(1).DeleteItem(song, Arg.Any<DeleteOptions>(), outside, true);
+        _libraryManager.Received(1).DeleteItem(stray, Arg.Any<DeleteOptions>(), _folder, true);
+    }
+
+    [Fact]
     public void Remove_DeletesTheItemButNothingElsewhere()
     {
         var item = new Video { Id = Guid.NewGuid() };

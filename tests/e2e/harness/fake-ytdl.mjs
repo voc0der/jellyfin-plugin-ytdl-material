@@ -280,6 +280,9 @@ const server = createServer(async (req, res) => {
                 const target = state.files.find(f => f.uid === change.retitle.uid);
                 target.title = change.retitle.title;
             }
+            if (change.addPlaylist) {
+                state.playlists.push({ thumbnailURL: '', ...change.addPlaylist });
+            }
             if (change.removePlaylist) {
                 state.playlists = state.playlists.filter(p => p.id !== change.removePlaylist);
             }

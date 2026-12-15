@@ -40,6 +40,15 @@ public sealed record LibraryHandle(Folder Folder, string Name, bool Changed, str
 /// </remarks>
 public class LibraryFolderManager
 {
+    /// <summary>
+    /// The path of the folder that holds audio kept out of the library.
+    /// </summary>
+    /// <remarks>
+    /// Not a folder on disk: Jellyfin takes a path like this for a remote one, so a library scan
+    /// never removes the folder, which no library lists, and never looks inside it.
+    /// </remarks>
+    internal const string PlaylistOnlyFolderPath = "ytdl-material://playlists-only";
+
     private const string MusicVideoType = nameof(MusicVideo);
 
     private readonly ILibraryManager _libraryManager;
@@ -235,6 +244,40 @@ public class LibraryFolderManager
             .OfType<Folder>()
             .FirstOrDefault(child => child.Path is not null && string.Equals(Normalize(child.Path), target, StringComparison.Ordinal))
             ?? _libraryManager.FindByPath(_paths.LibraryFolder, isFolder: true) as Folder;
+    }
+
+    /// <summary>
+    /// Finds the folder that holds items kept out of the library, reached only through playlists.
+    /// </summary>
+    /// <returns>The folder, or <c>null</c> when it has not been needed yet.</returns>
+    public virtual Folder? FindPlaylistOnlyFolder()
+        => _libraryManager.GetItemById(_libraryManager.GetNewItemId(PlaylistOnlyFolderPath, typeof(Folder))) as Folder;
+
+    /// <summary>
+    /// Makes sure the folder that holds items kept out of the library exists, and finds it.
+    /// </summary>
+    /// <remarks>
+    /// It sits beside the libraries' own folders, under Jellyfin's root, and belongs to no
+    /// library. Jellyfin limits what a user lists, searches and sees on the home screen to the
+    /// libraries they may open, so nothing in it shows anywhere but in the playlists that hold it,
+    /// which play it like any other item. Blocked tags apply to it as they do everywhere.
+    /// </remarks>
+    /// <returns>The folder.</returns>
+    public virtual Folder EnsurePlaylistOnlyFolder()
+    {
+        if (FindPlaylistOnlyFolder() is { } existing)
+        {
+            return existing;
+        }
+
+        var folder = new Folder
+        {
+            Id = _libraryManager.GetNewItemId(PlaylistOnlyFolderPath, typeof(Folder)),
+            Name = "ytdl-material playlists only",
+            Path = PlaylistOnlyFolderPath
+        };
+        _libraryManager.RootFolder.AddChild(folder);
+        return folder;
     }
 
     /// <summary>
