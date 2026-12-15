@@ -311,6 +311,19 @@ public sealed class FilterTests : IDisposable
         Assert.True(continued);
     }
 
+    // Switched off, the library stays visible but nothing in it plays.
+    [Fact]
+    public async Task SwitchedOff_ThePluginsItemsDoNotStream()
+    {
+        PluginTestHost.WithConfiguration(new PluginConfiguration { Enabled = false });
+        _libraryManager.GetItemById<BaseItem>(_itemId, _bob).Returns(new Video { Id = _itemId });
+
+        var (result, continued) = await RunAction("Videos/{itemId}/stream", _itemId, "?static=true");
+
+        Assert.Equal(503, Assert.IsType<StatusCodeResult>(result).StatusCode);
+        Assert.False(continued);
+    }
+
     [Fact]
     public async Task JellyfinTranscoding_IsRefusedForThePluginsItems()
     {

@@ -8,14 +8,18 @@ using Jellyfin.Plugin.YtdlMaterial.Library;
 using Jellyfin.Plugin.YtdlMaterial.Models;
 using Jellyfin.Plugin.YtdlMaterial.Sync;
 using Jellyfin.Plugin.YtdlMaterial.Web;
+using MediaBrowser.Common.Configuration;
+using MediaBrowser.Common.Net;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Tasks;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 
 namespace Jellyfin.Plugin.YtdlMaterial.Tests;
@@ -365,5 +369,36 @@ public sealed class ClientScriptMiddlewareTests : IDisposable
 
         Assert.False(ClientScriptMiddleware.TryAddScript(bytes, out var result));
         Assert.Same(bytes, result);
+    }
+}
+
+public class ClientScriptStartupTests
+{
+    // The filter puts the script middleware in front of Jellyfin's own pipeline, built from
+    // Jellyfin's services, and hands every request on.
+    [Fact]
+    public async Task TheStartupFilter_InstallsTheMiddlewareAheadOfThePipeline()
+    {
+        var configuration = Substitute.For<IConfigurationManager>();
+        configuration.GetConfiguration("network").Returns(new NetworkConfiguration());
+        var plugins = Substitute.For<IPluginManager>();
+        plugins.Plugins.Returns([]);
+        var services = new ServiceCollection()
+            .AddSingleton(configuration)
+            .AddSingleton(plugins)
+            .BuildServiceProvider();
+        var app = new ApplicationBuilder(services);
+        var reached = false;
+
+        new ClientScriptStartupFilter().Configure(rest => rest.Run(_ =>
+        {
+            reached = true;
+            return Task.CompletedTask;
+        }))(app);
+        var context = new DefaultHttpContext { RequestServices = services };
+        context.Request.Path = "/System/Info";
+        await app.Build()(context);
+
+        Assert.True(reached);
     }
 }

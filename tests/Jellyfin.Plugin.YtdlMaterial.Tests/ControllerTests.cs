@@ -399,6 +399,31 @@ public sealed class YtdlMaterialControllerTests : IDisposable
     }
 
     [Fact]
+    public void Synchronize_IsRateLimited()
+    {
+        PluginTestHost.WithConfiguration(new PluginConfiguration());
+        var controller = Controller(limiter: new AdminRateLimiter(1, TimeSpan.FromMinutes(1)));
+
+        controller.Synchronize();
+
+        Assert.Equal(429, Assert.IsType<ObjectResult>(controller.Synchronize()).StatusCode);
+        _taskManager.Received(1).QueueIfNotRunning<SynchronizeTask>();
+    }
+
+    // Without a typed key the saved one is only sent to the saved address, and an address that
+    // cannot be read is never the saved one.
+    [Fact]
+    public async Task Test_AnUnreadableAddressNeverGetsTheSavedKey()
+    {
+        PluginTestHost.WithConfiguration(new PluginConfiguration { YtdlUrl = "http://ytdl:17442", AdminApiKey = "ytdl_admin_saved" });
+
+        var result = (await Controller().TestConnection(new TestConnectionRequest { Url = "ytdl without a scheme" }, CancellationToken.None)).Value!;
+
+        Assert.False(result.Ok);
+        Assert.Empty(_client.Calls);
+    }
+
+    [Fact]
     public void Synchronize_QueuesTheTask()
     {
         PluginTestHost.WithConfiguration(new PluginConfiguration());

@@ -189,6 +189,42 @@ public sealed class ItemWriterWriteTests : IDisposable
         Assert.Null(record.ThumbnailVersion);
     }
 
+    [Theory]
+    [InlineData("image/webp", ".webp")]
+    [InlineData("image/gif", ".gif")]
+    [InlineData("image/avif", ".jpg")]
+    public async Task AThumbnail_IsSavedUnderTheExtensionOfItsType(string contentType, string extension)
+    {
+        _client.Image = (_, _) => new YtdlImage([1, 2, 3], contentType);
+
+        await _writer.WriteAsync(Connections.Default(), _folder, File(), null, false, CancellationToken.None);
+
+        var saved = Assert.Single(Directory.GetFiles(Path.Combine(_directory.Path, "images", "files")));
+        Assert.EndsWith(extension, saved, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AFileWithoutAThumbnail_HasNoThumbnailVersion()
+    {
+        _client.Image = (_, _) => null;
+
+        var (_, record) = await _writer.WriteAsync(Connections.Default(), _folder, File(), null, false, CancellationToken.None);
+
+        Assert.Null(record.ThumbnailVersion);
+        await _libraryManager.DidNotReceiveWithAnyArgs().UpdateImagesAsync(default!, default);
+    }
+
+    [Fact]
+    public async Task AFileWithoutChapters_LeavesTheItemsChaptersAlone()
+    {
+        var file = File() with { Chapters = [] };
+
+        await _writer.WriteAsync(Connections.Default(), _folder, file, null, false, CancellationToken.None);
+
+        _chapters.DidNotReceiveWithAnyArgs().SaveChapters(default!, default!);
+        Assert.StartsWith("http://127.0.0.1:8096", _writer.LinkBase, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Remove_DeletesTheItemButNothingElsewhere()
     {
@@ -295,6 +331,50 @@ public sealed class PlaylistWriterTests : IDisposable
 
         _libraryManager.Received(1).DeleteItem(old, Arg.Any<DeleteOptions>(), true);
         await _playlistManager.Received(1).CreatePlaylist(Arg.Is<PlaylistCreationRequest>(request => request.UserId == _owner));
+    }
+
+    [Theory]
+    [InlineData("image/webp", ".webp")]
+    [InlineData("image/gif", ".gif")]
+    [InlineData("image/avif", ".jpg")]
+    public async Task ACover_IsSavedUnderTheExtensionOfItsType(string contentType, string extension)
+    {
+        _libraryManager.GetItemById(_playlistId).Returns(new Playlist { Id = _playlistId });
+        _client.Image = (_, _) => new YtdlImage([1, 2, 3], contentType);
+
+        await _writer.WriteAsync(Connections.Default(), Planned("a"), new PlaylistAudience(_owner, [], false), new Dictionary<string, Guid> { ["a"] = Guid.NewGuid() }, false, null, CancellationToken.None);
+
+        var saved = Assert.Single(Directory.GetFiles(Path.Combine(_directory.Path, "images", "playlists")));
+        Assert.EndsWith(extension, saved, StringComparison.Ordinal);
+    }
+
+    // A cover is decoration: one that cannot be fetched, or that ytdl-material does not have,
+    // keeps whatever the playlist had.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ACoverThatCannotBeFetched_KeepsThePreviousOne(bool fails)
+    {
+        var ids = new Dictionary<string, Guid> { ["a"] = Guid.NewGuid() };
+        _libraryManager.GetItemById(_playlistId).Returns(new Playlist { Id = _playlistId, OwnerUserId = _owner, LinkedChildren = [new LinkedChild { ItemId = ids["a"] }] });
+        _client.Image = fails ? (_, _) => throw new YtdlConnectionException("down", null) : (_, _) => null;
+
+        var (record, _) = await _writer.WriteAsync(Connections.Default(), Planned("a"), new PlaylistAudience(_owner, [], false), ids, false, new PlaylistRecord { PlaylistId = _playlistId, OwnerUserId = _owner, CoverFileUid = "old" }, CancellationToken.None);
+
+        Assert.Equal("old", record.CoverFileUid);
+    }
+
+    [Fact]
+    public async Task AnUpdatedPlaylist_IsSharedReadOnlyWithItsAudience()
+    {
+        var shared = Guid.NewGuid();
+        var ids = new Dictionary<string, Guid> { ["a"] = Guid.NewGuid() };
+        _libraryManager.GetItemById(_playlistId).Returns(new Playlist { Id = _playlistId, OwnerUserId = _owner, LinkedChildren = [new LinkedChild { ItemId = ids["a"] }] });
+
+        await _writer.WriteAsync(Connections.Default(), Planned("a"), new PlaylistAudience(_owner, [shared, _owner], false), ids, false, new PlaylistRecord { PlaylistId = _playlistId, OwnerUserId = _owner }, CancellationToken.None);
+
+        await _playlistManager.Received(1).UpdatePlaylist(Arg.Is<PlaylistUpdateRequest>(request =>
+            request.Users!.Count == 1 && request.Users[0].UserId == shared && !request.Users[0].CanEdit));
     }
 
     [Fact]
@@ -553,6 +633,34 @@ public sealed class SelfHealTests : IDisposable
         await Task.Delay(300);
 
         _taskManager.DidNotReceive().QueueIfNotRunning<SynchronizeTask>();
+        await scheduler.StopAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task OtherAdditions_AreIgnored()
+    {
+        using var scheduler = Scheduler();
+        await scheduler.StartAsync(CancellationToken.None);
+
+        _libraryManager.ItemAdded += Raise.Event<EventHandler<ItemChangeEventArgs>>(null, new ItemChangeEventArgs { Item = new Video { Id = Guid.NewGuid() } });
+        await Task.Delay(300);
+
+        _taskManager.DidNotReceive().QueueIfNotRunning<SynchronizeTask>();
+        await scheduler.StopAsync(CancellationToken.None);
+    }
+
+    // Saved settings take effect straight away: a new address or key is tried at once, not at
+    // the next scheduled run.
+    [Fact]
+    public async Task SavingTheSettings_SynchronizesStraightAway()
+    {
+        var plugin = PluginTestHost.WithConfiguration(new PluginConfiguration());
+        using var scheduler = Scheduler();
+        await scheduler.StartAsync(CancellationToken.None);
+
+        plugin.UpdateConfiguration(new PluginConfiguration { YtdlUrl = "http://ytdl:17442", AdminApiKey = "ytdl_admin_test" });
+
+        _taskManager.Received(1).QueueIfNotRunning<SynchronizeTask>();
         await scheduler.StopAsync(CancellationToken.None);
     }
 

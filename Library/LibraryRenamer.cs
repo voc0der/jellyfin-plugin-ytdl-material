@@ -31,6 +31,7 @@ public class LibraryRenamer
 
     private readonly IServiceProvider _services;
     private readonly ILogger<LibraryRenamer> _logger;
+    private readonly Func<Type?> _locateController;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="LibraryRenamer"/> class.
@@ -38,9 +39,21 @@ public class LibraryRenamer
     /// <param name="services">Jellyfin's services, to build the action from.</param>
     /// <param name="logger">Logger.</param>
     public LibraryRenamer(IServiceProvider services, ILogger<LibraryRenamer> logger)
+        : this(services, logger, () => Type.GetType(ControllerType, throwOnError: false))
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="LibraryRenamer"/> class.
+    /// </summary>
+    /// <param name="services">Jellyfin's services, to build the action from.</param>
+    /// <param name="logger">Logger.</param>
+    /// <param name="locateController">Finds the controller type that holds the rename action.</param>
+    internal LibraryRenamer(IServiceProvider services, ILogger<LibraryRenamer> logger, Func<Type?> locateController)
     {
         _services = services;
         _logger = logger;
+        _locateController = locateController;
     }
 
     /// <summary>
@@ -51,7 +64,7 @@ public class LibraryRenamer
     /// <returns><c>null</c> when renamed; otherwise why not, for the status page.</returns>
     public virtual async Task<string?> RenameAsync(string currentName, string newName)
     {
-        var type = Type.GetType(ControllerType, throwOnError: false);
+        var type = _locateController();
         var method = type?.GetMethod("RenameVirtualFolder", BindingFlags.Public | BindingFlags.Instance, [typeof(string), typeof(string), typeof(bool)]);
         if (type is null || method is null || !typeof(Task<ActionResult>).IsAssignableFrom(method.ReturnType))
         {

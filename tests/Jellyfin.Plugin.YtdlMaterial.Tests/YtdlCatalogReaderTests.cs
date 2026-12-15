@@ -135,6 +135,58 @@ public class YtdlCatalogReaderTests
         Assert.Equal(new YtdlServerInfo("1.3.7", false), info);
     }
 
+    // A profile token reads a configuration without success, which is how a key that is not
+    // the server admin key shows itself on a single-user server.
+    [Fact]
+    public async Task ServerInfo_NoConfigurationMeansTheWrongKey()
+    {
+        var client = Server("{\"success\":false}", (_, _) => Files([], null, 0));
+        var reader = new YtdlCatalogReader(client, new ListLogger<YtdlCatalogReader>());
+
+        var error = await Assert.ThrowsAsync<YtdlApiException>(() => reader.GetServerInfoAsync(Connections.Default(), CancellationToken.None));
+
+        Assert.Contains("server admin API key", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ServerInfo_AnOlderServerWithoutVersionInfoStillConnects()
+    {
+        var client = Server(SingleUserConfig, (_, _) => Files([], null, 0));
+        client.Json.Remove("GET versionInfo");
+        var reader = new YtdlCatalogReader(client, new ListLogger<YtdlCatalogReader>());
+
+        var info = await reader.GetServerInfoAsync(Connections.Default(), CancellationToken.None);
+
+        Assert.Equal(new YtdlServerInfo(null, false), info);
+    }
+
+    // A file on two pages means the order moved under the read; the pass starts again rather
+    // than keeping a list with something counted twice and something else missed.
+    [Fact]
+    public async Task AFileSeenOnTwoPages_ReadsTheLibraryAgain()
+    {
+        var all = Enumerable.Range(0, 400).Select(i => "f" + i.ToString("D4")).ToArray();
+        var passes = 0;
+        var client = Server(SingleUserConfig, (_, start) =>
+        {
+            if (start == 0)
+            {
+                passes++;
+            }
+
+            // On the first pass the second page starts one file early, as it would if a file
+            // ahead of it had been removed between the two requests.
+            var from = passes == 1 && start > 0 ? start - 1 : start;
+            return Files(all.Skip(from).Take(YtdlCatalogReader.PageSize), null, all.Length);
+        });
+        var reader = new YtdlCatalogReader(client, new ListLogger<YtdlCatalogReader>());
+
+        var catalog = await reader.ReadAsync(Connections.Default(), CancellationToken.None);
+
+        Assert.Equal(400, catalog.Files.Count);
+        Assert.Equal(2, passes);
+    }
+
     [Fact]
     public async Task LibraryHash_IsNullOnServersWithoutIt()
     {

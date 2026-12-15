@@ -46,6 +46,24 @@ public class StreamLinkTests
         Assert.True(File.Exists(paths.StreamKeyFile));
     }
 
+    // A damaged key file costs every item its link once, at the next synchronization; it must
+    // never stop playback from being signed at all.
+    [Fact]
+    public void AKeyFileThatCannotBeRead_IsReplaced()
+    {
+        using var directory = new TempDirectory();
+        var paths = new PluginPaths(directory.Path);
+        File.WriteAllText(paths.StreamKeyFile, "not base64 at all!");
+        var logger = new ListLogger<StreamSigner>();
+        var signer = new StreamSigner(paths, logger);
+
+        var signature = signer.Sign(StreamVariant.Original, "abc");
+
+        Assert.True(new StreamSigner(paths, new ListLogger<StreamSigner>()).Verify(StreamVariant.Original, "abc", signature));
+        Assert.Contains(logger.Entries, entry => entry.Level == Microsoft.Extensions.Logging.LogLevel.Warning
+            && entry.Message.Contains("generating a new one", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Links_PointAtJellyfinsLoopbackEndpoint()
     {
@@ -314,7 +332,9 @@ public class ItemAccessFilterTests
     [InlineData("Videos/{itemId}/stream.{container}", "", true)]
     [InlineData("Audio/{itemId}/stream", "?static=false", true)]
     [InlineData("Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/Stream.{routeFormat}", "", false)]
-    public void TranscodingRequests(string template, string query, bool expected)
+    [InlineData("", "", false)]
+    [InlineData(null, "", false)]
+    public void TranscodingRequests(string? template, string query, bool expected)
     {
         var context = new DefaultHttpContext();
         context.Request.QueryString = new QueryString(query);

@@ -117,4 +117,47 @@ public class YtdlModelsTests
         var subscription = YtdlSubscription.Parse(FakeYtdlClient.Parse("{\"id\":\"s\",\"name\":\"Chan\",\"isPlaylist\":false}"), "alice")!;
         Assert.Equal(new YtdlSubscription("s", "alice", "Chan", false), subscription);
     }
+    // Records written by older ytdl-material versions hold the duration as "m:ss" text.
+    [Theory]
+    [InlineData("{\"duration\":\"1:02:03\"}", 3723d)]
+    [InlineData("{\"duration\":\"4:05\"}", 245d)]
+    [InlineData("{\"duration\":\"1:2:3:4\"}", null)]
+    [InlineData("{\"duration\":\"1:xx\"}", null)]
+    [InlineData("{\"duration\":\"-1:00\"}", null)]
+    [InlineData("{\"duration\":\"0:00\"}", null)]
+    [InlineData("{\"duration\":true}", null)]
+    [InlineData("{}", null)]
+    public void Duration_ReadsSecondsOrOlderClockText(string json, double? expectedSeconds)
+    {
+        var duration = YtdlFile.ParseDuration(FakeYtdlClient.Parse(json));
+
+        Assert.Equal(expectedSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null, duration);
+    }
+
+    [Fact]
+    public void AccountsAndSubscriptionsWithoutAnId_AreSkipped()
+    {
+        Assert.Null(YtdlUser.Parse(FakeYtdlClient.Parse("{\"name\":\"nobody\"}")));
+        Assert.Null(YtdlSubscription.Parse(FakeYtdlClient.Parse("{\"name\":\"Channel\"}"), "alice"));
+    }
+
+    // ytdl-material's field names have changed case between versions.
+    [Fact]
+    public void Json_FindsAPropertyInAnyCase_AndOnlyInAnObject()
+    {
+        Assert.True(JsonRead.TryGet(FakeYtdlClient.Parse("{\"Uid\":\"a\"}"), "uid", out var value));
+        Assert.Equal("a", value.GetString());
+        Assert.False(JsonRead.TryGet(FakeYtdlClient.Parse("{\"name\":\"a\"}"), "uid", out _));
+        Assert.False(JsonRead.TryGet(FakeYtdlClient.Parse("[1]"), "uid", out _));
+    }
+
+    [Theory]
+    [InlineData("{\"shared\":true}", true)]
+    [InlineData("{\"shared\":false}", false)]
+    [InlineData("{\"shared\":\"yes\"}", null)]
+    [InlineData("{}", null)]
+    public void Json_ReadsOnlyARealBooleanAsOne(string json, bool? expected)
+    {
+        Assert.Equal(expected, JsonRead.NullableBool(FakeYtdlClient.Parse(json), "shared"));
+    }
 }

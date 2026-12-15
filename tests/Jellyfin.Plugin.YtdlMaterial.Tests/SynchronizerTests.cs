@@ -12,6 +12,7 @@ using MediaBrowser.Controller.Chapters;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Playlists;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 using NSubstitute.Extensions;
@@ -32,6 +33,7 @@ public sealed class SynchronizerTests : IDisposable
     private readonly PlaylistWriter _playlists;
     private readonly AccessWriter _access;
     private readonly Synchronizer _synchronizer;
+    private readonly ListLogger<Synchronizer> _logger = new();
     private readonly HashSet<Guid> _present = [];
     private readonly HashSet<Guid> _plainVideos = [];
     private readonly List<string> _files = ["a", "b"];
@@ -86,7 +88,7 @@ public sealed class SynchronizerTests : IDisposable
             _choices,
             _libraryManager,
             _userManager,
-            new ListLogger<Synchronizer>());
+            _logger);
     }
 
     private static PluginConfiguration Settings => new() { YtdlUrl = "http://ytdl:17442", AdminApiKey = "ytdl_admin_test" };
@@ -372,10 +374,73 @@ public sealed class SynchronizerTests : IDisposable
         return Assert.Single(_store.Load().Playlists).Value;
     }
 
+    // Stopping the task is not a failure: nothing is recorded as the last error.
+    [Fact]
+    public async Task ACancelledSynchronization_IsNotRecordedAsAFailure()
+    {
+        using var cancel = new CancellationTokenSource();
+        _client.Json["POST getAllFiles"] = (_, _) =>
+        {
+            cancel.Cancel();
+            throw new OperationCanceledException(cancel.Token);
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _synchronizer.RunAsync(Settings, new Progress<double>(), cancel.Token));
+
+        Assert.Null(_store.Load().LastError);
+        Assert.False(_synchronizer.IsRunning);
+    }
+
+    [Fact]
+    public async Task AProblemWithTheLibraryFolder_IsAWarningNotAFailure()
+    {
+        _folders.EnsureAsync(default!, default, default).ReturnsForAnyArgs(Task.FromResult(new LibraryHandle(_folder, "YouTube", false, "Renaming the library failed. Rename it under Dashboard, Libraries.")));
+
+        var summary = await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
+
+        Assert.Contains("Renaming the library failed. Rename it under Dashboard, Libraries.", summary!.Warnings);
+        Assert.Equal(2, summary.Added);
+    }
+
+    [Fact]
+    public async Task DebugLogging_TracesEachStepAtInformation()
+    {
+        var settings = Settings;
+        settings.DebugLogging = true;
+
+        await _synchronizer.RunAsync(settings, new Progress<double>(), CancellationToken.None);
+
+        Assert.Contains(_logger.Entries, entry => entry.Level == LogLevel.Information
+            && entry.Message.Contains("Reading ytdl-material's catalog", StringComparison.Ordinal));
+    }
+
+    // The state file is the plugin's own bookkeeping; a disk that will not take it must not
+    // turn a synchronization that worked into one that failed.
+    [Fact]
+    public async Task AStateFileThatCannotBeSaved_IsLoggedAndTheSummaryStands()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess, "Needs a directory this user cannot write to.");
+        await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
+        File.SetUnixFileMode(_directory.Path, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            var summary = await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
+
+            Assert.NotNull(summary);
+            Assert.Contains(_logger.Entries, entry => entry.Level == LogLevel.Warning
+                && entry.Message.Contains("Could not save the synchronization state", StringComparison.Ordinal));
+        }
+        finally
+        {
+            File.SetUnixFileMode(_directory.Path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
     [Fact]
     public void Describe_NeverLeaksAnUnexpectedException()
     {
         Assert.Equal("down", Synchronizer.Describe(new YtdlConnectionException("down", null)));
+        Assert.Equal("The library folder is in use.", Synchronizer.Describe(new InvalidOperationException("The library folder is in use.")));
         Assert.DoesNotContain("secret", Synchronizer.Describe(new NullReferenceException("secret")), StringComparison.Ordinal);
     }
 

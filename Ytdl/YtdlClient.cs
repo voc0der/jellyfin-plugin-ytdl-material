@@ -294,8 +294,10 @@ public sealed class YtdlClient : IYtdlClient
         {
             throw new YtdlConnectionException("ytdl-material did not answer within " + Seconds(timeout) + ".", ex);
         }
-        catch (HttpRequestException ex)
+        catch (Exception ex) when (ex is HttpRequestException or IOException)
         {
+            // A connection that drops mid-body surfaces from the content stream as an
+            // IOException (HttpIOException), not as an HttpRequestException.
             throw new YtdlConnectionException("ytdl-material stopped answering part way through.", ex);
         }
     }
