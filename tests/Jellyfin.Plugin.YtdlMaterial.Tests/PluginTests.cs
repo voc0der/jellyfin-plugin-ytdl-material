@@ -91,6 +91,7 @@ public class PluginConfigurationTests
         Assert.True(configuration.ImportStandaloneVideos);
         Assert.True(configuration.ImportSubscriptions);
         Assert.False(configuration.ImportAudio);
+        Assert.True(configuration.AudioOnlyInPlaylists);
         Assert.True(configuration.ImportShorts);
         Assert.True(configuration.SyncDeletions);
         Assert.True(configuration.AllowYtdlTranscoding);

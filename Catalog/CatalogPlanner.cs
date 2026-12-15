@@ -27,7 +27,8 @@ public enum PlaylistSource
 /// <param name="Subscriptions">Import playlist subscriptions.</param>
 /// <param name="Audio">Import audio-only files.</param>
 /// <param name="Shorts">Import YouTube Shorts.</param>
-public sealed record ImportOptions(bool Channels, bool Playlists, bool Standalone, bool Subscriptions, bool Audio, bool Shorts)
+/// <param name="AudioOnlyInPlaylists">Keep imported audio-only files out of the library, in playlists only.</param>
+public sealed record ImportOptions(bool Channels, bool Playlists, bool Standalone, bool Subscriptions, bool Audio, bool Shorts, bool AudioOnlyInPlaylists)
 {
     /// <summary>
     /// Reads the options from the settings.
@@ -43,7 +44,20 @@ public sealed record ImportOptions(bool Channels, bool Playlists, bool Standalon
             configuration.ImportStandaloneVideos,
             configuration.ImportSubscriptions,
             configuration.ImportAudio,
-            configuration.ImportShorts);
+            configuration.ImportShorts,
+            // Without audio there is nothing to keep out, so the setting changes nothing then.
+            configuration.ImportAudio && configuration.AudioOnlyInPlaylists);
+    }
+
+    /// <summary>
+    /// Gets whether a file's item is kept out of the library, reached only through playlists.
+    /// </summary>
+    /// <param name="file">The file.</param>
+    /// <returns><c>true</c> for an audio-only file while audio is kept to playlists.</returns>
+    public bool InPlaylistsOnly(YtdlFile file)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        return AudioOnlyInPlaylists && file.IsAudio;
     }
 }
 
@@ -80,7 +94,9 @@ public sealed record CatalogPlan(IReadOnlyList<YtdlFile> Files, IReadOnlyList<Pl
 /// A file is imported when any enabled source includes it: it was downloaded on its own, for an
 /// imported channel or playlist subscription, or it sits in an imported playlist. A file in two
 /// sources is still one file, so it becomes one item that every playlist containing it refers to.
-/// Audio-only files and Shorts are left out everywhere unless their own settings are on.
+/// Audio-only files and Shorts are left out everywhere unless their own settings are on. While
+/// audio is kept to playlists, an audio-only file no playlist holds is left out too: nothing else
+/// would lead to it.
 /// </remarks>
 public static class CatalogPlanner
 {
@@ -171,6 +187,12 @@ public static class CatalogPlanner
                 uids,
                 uids.FirstOrDefault(),
                 sub.Id));
+        }
+
+        if (options.AudioOnlyInPlaylists)
+        {
+            var listed = playlists.SelectMany(playlist => playlist.Uids).ToHashSet(StringComparer.Ordinal);
+            files = files.Where(file => !options.InPlaylistsOnly(file) || listed.Contains(file.Uid)).ToArray();
         }
 
         return new CatalogPlan(files, playlists.OrderBy(playlist => playlist.Key, StringComparer.Ordinal).ToArray());

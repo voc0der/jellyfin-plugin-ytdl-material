@@ -78,6 +78,32 @@ pass over the catalog (an unchanged hash does not skip it while one is), which m
 music video under the same id, its id being derived from `Video` either way. Removing it would
 take every user's watch state along, so that is read first and saved onto the music video.
 
+### Audio kept to playlists
+
+With audio-only import on, songs would sit among the videos in every view of the library, and
+clients such as Wholphin list a library's items whatever their type. **Audio-only only available
+in playlists**, on by default, keeps them out: an audio-only file's item is a child of a folder of
+the plugin's own, beside the libraries' folders under Jellyfin's root, which no library lists. A
+file in no playlist is not imported at all, since nothing would lead to it.
+
+- Jellyfin limits what a signed-in user lists, searches, and sees in latest and resume rows to the
+  folders of libraries they may open (`AddUserToQuery` sets `TopParentIds`). The folder is in no
+  library, so its items show in none of these.
+- A playlist lists its entries by each one's own visibility, `IsVisible` and, for a non-file
+  item, `IsVisibleStandalone`, which checks the libraries an item is in only when it is in one.
+  So the playlist shows the songs and plays them, and blocked tags hide them from users who may
+  not see their account, as everywhere else. `ItemAccessFilter` guards them like any other item.
+- The folder's path, `ytdl-material://playlists-only`, is not a file path, so Jellyfin takes it
+  for a remote one: the root's validation never removes it (`CanDelete` is false for non-file
+  items), never looks inside it, and the realtime monitor never watches it.
+- An item outside every library has default library options, so its metadata fetchers are not
+  switched off as the library's are. Jellyfin has no remote metadata or image provider for
+  `Audio`, so nothing replaces ytdl-material's metadata; its probe, on first playback, still runs.
+
+Changing the setting moves each item between that folder and the library's on the next
+synchronization (the settings are part of what it compares), under the same id, so its watch
+state and its places in playlists stay. The folder is made the first time anything goes in it.
+
 ### Renaming
 
 Jellyfin has no rename on its library manager. The dashboard's action moves the library's folder
@@ -142,7 +168,8 @@ costs a full synchronization and nothing else: items are found again by their id
 | Import playlists | files in ytdl-material playlists | one per playlist, in its order, duplicates kept |
 
 A file is imported when any enabled source includes it, and is one item however many playlists
-hold it. Audio-only files and Shorts are left out everywhere unless their settings are on. A file
+hold it. Audio-only files and Shorts are left out everywhere unless their settings are on, and
+audio-only files are kept to playlists while [their setting](#audio-kept-to-playlists) is on. A file
 is a Short when its record says so (`is_short`, or yt-dlp's `media_type`), and otherwise when it is
 a YouTube video from a Shorts address or a minute long or less.
 

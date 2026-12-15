@@ -6,7 +6,7 @@ namespace Jellyfin.Plugin.YtdlMaterial.Tests;
 
 public class CatalogPlannerTests
 {
-    private static readonly ImportOptions Everything = new(true, true, true, true, true, true);
+    private static readonly ImportOptions Everything = new(true, true, true, true, true, true, false);
 
     private static YtdlFile File(string uid, string? owner = "alice", string? sub = null, bool audio = false, bool shortVideo = false, string? upload = null, long? registered = null) => new()
     {
@@ -28,7 +28,36 @@ public class CatalogPlannerTests
     {
         var options = ImportOptions.From(new PluginConfiguration());
 
-        Assert.Equal(new ImportOptions(true, true, true, true, false, true), options);
+        Assert.Equal(new ImportOptions(true, true, true, true, false, true, false), options);
+    }
+
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    public void AudioIsKeptToPlaylists_OnlyWhileAudioIsImported(bool importAudio, bool onlyInPlaylists, bool expected)
+    {
+        var options = ImportOptions.From(new PluginConfiguration { ImportAudio = importAudio, AudioOnlyInPlaylists = onlyInPlaylists });
+
+        Assert.Equal(expected, options.AudioOnlyInPlaylists);
+        Assert.Equal(expected, options.InPlaylistsOnly(File("a", audio: true)));
+        Assert.False(options.InPlaylistsOnly(File("v")));
+    }
+
+    [Fact]
+    public void AudioKeptToPlaylists_IsImportedOnlyWhenAPlaylistHoldsIt()
+    {
+        var catalog = Catalog(
+            [File("v"), File("loose", audio: true), File("listed", audio: true), File("channel", sub: "c", audio: true)],
+            playlists: [new YtdlPlaylist("p", "alice", "Songs", ["listed", "v"], null)],
+            subscriptions: [new YtdlSubscription("c", "alice", "Chan", false)]);
+
+        string[] Uids(ImportOptions options) => CatalogPlanner.Plan(catalog, options).Files.Select(file => file.Uid).ToArray();
+
+        // A song in no playlist could not be reached, so only the library takes it.
+        Assert.Equal(["channel", "listed", "v"], Uids(Everything with { AudioOnlyInPlaylists = true }));
+        Assert.Equal(["channel", "listed", "loose", "v"], Uids(Everything));
+        Assert.Equal(["listed", "v"], CatalogPlanner.Plan(catalog, Everything with { AudioOnlyInPlaylists = true }).Playlists.Single(playlist => playlist.Name == "Songs").Uids);
     }
 
     [Fact]

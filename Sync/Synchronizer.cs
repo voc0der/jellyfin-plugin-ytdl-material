@@ -252,8 +252,9 @@ public class Synchronizer
         progress.Report(10);
         Trace(debug, "Read {Files} files, {Playlists} playlists and {Subscriptions} subscriptions from {Accounts} accounts", catalog.Files.Count, catalog.Playlists.Count, catalog.Subscriptions.Count, catalog.Users.Count);
 
-        var plan = CatalogPlanner.Plan(catalog, ImportOptions.From(configuration));
-        await WriteItemsAsync(connection, library.Folder, catalog, plan, state, summary, configuration, progress, cancellationToken).ConfigureAwait(false);
+        var options = ImportOptions.From(configuration);
+        var plan = CatalogPlanner.Plan(catalog, options);
+        await WriteItemsAsync(connection, library.Folder, catalog, plan, options, state, summary, configuration, progress, cancellationToken).ConfigureAwait(false);
         progress.Report(85);
 
         await WritePlaylistsAsync(connection, catalog, plan, state, summary, configuration, showingAll, cancellationToken).ConfigureAwait(false);
@@ -293,6 +294,7 @@ public class Synchronizer
         Folder folder,
         YtdlCatalog catalog,
         CatalogPlan plan,
+        ImportOptions options,
         SyncState state,
         SyncSummary summary,
         PluginConfiguration configuration,
@@ -300,15 +302,20 @@ public class Synchronizer
         CancellationToken cancellationToken)
     {
         var written = new Dictionary<string, ItemRecord>(StringComparer.Ordinal);
-        var present = PresentItemIds(folder);
+
+        // Items kept to playlists live in a folder outside the library, made when first needed. An
+        // item moves between the two when the setting changes, keeping its id and watch state.
+        var playlistOnly = plan.Files.Any(options.InPlaylistsOnly) ? _folders.EnsurePlaylistOnlyFolder() : _folders.FindPlaylistOnlyFolder();
+        var present = PresentItemIds(folder, playlistOnly);
         for (var index = 0; index < plan.Files.Count; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var file = plan.Files[index];
+            var target = options.InPlaylistsOnly(file) ? playlistOnly! : folder;
             state.Items.TryGetValue(file.Uid, out var record);
             try
             {
-                var (change, updated) = await _items.WriteAsync(connection, folder, file, record, present.Contains(_items.IdFor(file)), cancellationToken).ConfigureAwait(false);
+                var (change, updated) = await _items.WriteAsync(connection, target, file, record, present.Contains(_items.IdFor(file)), cancellationToken).ConfigureAwait(false);
                 written[file.Uid] = updated;
                 switch (change)
                 {
@@ -486,18 +493,27 @@ public class Synchronizer
         return new PlaylistAudience(owner.Id, shared, false);
     }
 
-    // Plain videos too: an earlier version wrote videos as those, and each is still there, under
-    // the id its music video gets, until a pass over the catalog makes it one.
-    private HashSet<Guid> PresentItemIds(Folder folder)
-        => _libraryManager.GetItemIds(new InternalItemsQuery
+    // The library's items and those kept to playlists outside it. Plain videos too: an earlier
+    // version wrote videos as those, and each is still there, under the id its music video gets,
+    // until a pass over the catalog makes it one.
+    private HashSet<Guid> PresentItemIds(Folder folder, Folder? playlistOnly)
+    {
+        var present = new HashSet<Guid>();
+        foreach (var parent in new[] { folder, playlistOnly }.OfType<Folder>())
         {
-            ParentId = folder.Id,
-            IncludeItemTypes = [BaseItemKind.MusicVideo, BaseItemKind.Video, BaseItemKind.Audio]
-        }).ToHashSet();
+            present.UnionWith(_libraryManager.GetItemIds(new InternalItemsQuery
+            {
+                ParentId = parent.Id,
+                IncludeItemTypes = [BaseItemKind.MusicVideo, BaseItemKind.Video, BaseItemKind.Audio]
+            }));
+        }
+
+        return present;
+    }
 
     private bool IsLibraryIntact(SyncState state, Folder folder)
     {
-        var present = PresentItemIds(folder);
+        var present = PresentItemIds(folder, _folders.FindPlaylistOnlyFolder());
         if (!state.Items.Values.All(record => present.Contains(record.ItemId)))
         {
             return false;

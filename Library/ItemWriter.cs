@@ -128,7 +128,7 @@ public class ItemWriter
     /// Writes a file's item.
     /// </summary>
     /// <param name="connection">The server, for thumbnails.</param>
-    /// <param name="folder">The library's folder.</param>
+    /// <param name="folder">The folder it belongs in: the library's, or the one for items kept to playlists.</param>
     /// <param name="file">The file.</param>
     /// <param name="record">What was written for it last time, or <c>null</c>.</param>
     /// <param name="inDatabase">Whether Jellyfin's database holds the item now.</param>
@@ -160,7 +160,7 @@ public class ItemWriter
             // again as a music video under the same id. Removing it removes every user's watch
             // state for it too, so that is read first and given to the music video.
             watchState = WatchState(existing);
-            _libraryManager.DeleteItem(existing, new DeleteOptions { DeleteFileLocation = false }, folder, true);
+            _libraryManager.DeleteItem(existing, new DeleteOptions { DeleteFileLocation = false }, ParentOf(existing, folder), true);
             existing = null;
             retyped = true;
         }
@@ -188,12 +188,22 @@ public class ItemWriter
                 || !string.Equals(item.Path, path, StringComparison.Ordinal))
             {
                 Apply(item, file, path);
+                Folder? left = null;
                 if (!item.ParentId.Equals(folder.Id))
                 {
+                    left = FolderById(item.ParentId);
                     item.SetParent(folder);
                 }
 
                 await item.UpdateToRepositoryAsync(ItemUpdateType.MetadataImport, cancellationToken).ConfigureAwait(false);
+                if (left is not null)
+                {
+                    // Moved, into the library or out of it. Folders keep their children in memory,
+                    // and a library's Folders view lists those, so both read theirs again.
+                    left.Children = null;
+                    folder.Children = null;
+                }
+
                 change = ItemChange.Updated;
             }
         }
@@ -216,7 +226,7 @@ public class ItemWriter
     /// </summary>
     /// <param name="uid">The file's id.</param>
     /// <param name="record">The item's record.</param>
-    /// <param name="folder">The library's folder.</param>
+    /// <param name="folder">The library's folder, for an item whose own folder is gone.</param>
     /// <returns><c>true</c> when an item was removed.</returns>
     public virtual bool Remove(string uid, ItemRecord record, Folder folder)
     {
@@ -231,9 +241,21 @@ public class ItemWriter
 
         // DeleteFileLocation off: the item's path is a stream link, and the original lives in
         // ytdl-material, which nothing here ever asks to delete anything.
-        _libraryManager.DeleteItem(item, new DeleteOptions { DeleteFileLocation = false }, folder, true);
+        _libraryManager.DeleteItem(item, new DeleteOptions { DeleteFileLocation = false }, ParentOf(item, folder), true);
         return true;
     }
+
+    /// <summary>
+    /// Finds an item's folder, which may be the one outside the library, so that folder is the
+    /// one that forgets it.
+    /// </summary>
+    /// <param name="item">The item.</param>
+    /// <param name="folder">The library's folder.</param>
+    /// <returns>The item's folder; the library's when the item has none.</returns>
+    private Folder ParentOf(BaseItem item, Folder folder)
+        => item.ParentId.Equals(folder.Id) ? folder : FolderById(item.ParentId) ?? folder;
+
+    private Folder? FolderById(Guid id) => id.Equals(Guid.Empty) ? null : _libraryManager.GetItemById(id) as Folder;
 
     /// <summary>
     /// Reads what each user has done with an item: played, favorite, resume position, rating and

@@ -110,6 +110,17 @@
                             </label>
                             <div class="fieldDescription checkboxFieldDescription">Off by default: only videos are imported.</div>
                         </div>
+                        <div id="fldAudioOnlyInPlaylists" class="checkboxContainer checkboxContainer-withDescription" style="margin-left: 2em;">
+                            <label>
+                                <input id="chkAudioOnlyInPlaylists" type="checkbox" is="emby-checkbox" />
+                                <span>Audio-only only available in playlists</span>
+                            </label>
+                            <div class="fieldDescription checkboxFieldDescription">
+                                Keeps songs out of the library, so it lists videos only, in every client. A playlist of
+                                audio-only media is still there under Playlists and plays as before. Audio-only media no
+                                playlist holds is not imported. Off, audio-only media is in the library with the videos.
+                            </div>
+                        </div>
                         <div class="checkboxContainer checkboxContainer-withDescription">
                             <label>
                                 <input id="chkImportShorts" type="checkbox" is="emby-checkbox" />
@@ -345,6 +356,10 @@
             document.getElementById('fldAllowUserUnfilter').classList.toggle('hide', !document.getElementById('chkFilterContentByUser').checked);
         }
 
+        function ytdlApplyAudioField() {
+            document.getElementById('fldAudioOnlyInPlaylists').classList.toggle('hide', !document.getElementById('chkImportAudio').checked);
+        }
+
         function ytdlTest() {
             var button = document.getElementById('btnTest');
             var result = document.getElementById('testResult');
@@ -393,6 +408,7 @@
         document.getElementById('btnTest').addEventListener('click', ytdlTest);
         document.getElementById('btnSynchronize').addEventListener('click', ytdlSynchronize);
         document.getElementById('chkFilterContentByUser').addEventListener('change', ytdlApplyFilterField);
+        document.getElementById('chkImportAudio').addEventListener('change', ytdlApplyAudioField);
 
         document.getElementById('YtdlMaterialConfigPage').addEventListener('pageshow', function () {
             Dashboard.showLoadingMsg();
@@ -409,6 +425,8 @@
                 document.getElementById('chkImportStandalone').checked = !!ytdlValue(config, 'ImportStandaloneVideos', 'importStandaloneVideos', true);
                 document.getElementById('chkImportSubscriptions').checked = !!ytdlValue(config, 'ImportSubscriptions', 'importSubscriptions', true);
                 document.getElementById('chkImportAudio').checked = !!ytdlValue(config, 'ImportAudio', 'importAudio', false);
+                document.getElementById('chkAudioOnlyInPlaylists').checked = !!ytdlValue(config, 'AudioOnlyInPlaylists', 'audioOnlyInPlaylists', true);
+                ytdlApplyAudioField();
                 document.getElementById('chkImportShorts').checked = !!ytdlValue(config, 'ImportShorts', 'importShorts', true);
                 document.getElementById('chkSyncDeletions').checked = !!ytdlValue(config, 'SyncDeletions', 'syncDeletions', true);
                 document.getElementById('chkAllowYtdlTranscoding').checked = !!ytdlValue(config, 'AllowYtdlTranscoding', 'allowYtdlTranscoding', true);
@@ -457,6 +475,7 @@
                 ytdlSetValue(config, 'ImportStandaloneVideos', 'importStandaloneVideos', document.getElementById('chkImportStandalone').checked);
                 ytdlSetValue(config, 'ImportSubscriptions', 'importSubscriptions', document.getElementById('chkImportSubscriptions').checked);
                 ytdlSetValue(config, 'ImportAudio', 'importAudio', document.getElementById('chkImportAudio').checked);
+                ytdlSetValue(config, 'AudioOnlyInPlaylists', 'audioOnlyInPlaylists', document.getElementById('chkAudioOnlyInPlaylists').checked);
                 ytdlSetValue(config, 'ImportShorts', 'importShorts', document.getElementById('chkImportShorts').checked);
                 ytdlSetValue(config, 'SyncDeletions', 'syncDeletions', document.getElementById('chkSyncDeletions').checked);
                 ytdlSetValue(config, 'AllowYtdlTranscoding', 'allowYtdlTranscoding', document.getElementById('chkAllowYtdlTranscoding').checked);

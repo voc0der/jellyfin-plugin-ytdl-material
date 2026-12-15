@@ -278,6 +278,59 @@ test('an unchanged library costs one request', async () => {
     expect((await ytdlLog()).map(entry => entry.path)).toEqual(['/api/getLibraryHash']);
 });
 
+// Songs are kept out of the library by default once audio-only media is imported, so every view
+// of it, in any client, lists videos alone. Leaves audio imported and the songs playlist in place,
+// for the rename and the scan after it.
+test('audio-only media is only in its playlists, and plays there', async () => {
+    await mutate({ addPlaylist: { id: 'alice-songs', user_uid: 'alice', name: 'Alice Songs', uids: ['alice-audio'] } });
+    await settings({ ImportAudio: true });
+    await sync();
+
+    // Signing in again ends the session before it, so each step signs in for itself.
+    const names = result => (result.Items ?? result).map(item => item.Name);
+    const outOfSight = async () => {
+        const who = await session('alice');
+        const library = (await api(who, 'GET', `/UserViews?userId=${who.id}`)).Items.find(view => view.CollectionType === 'musicvideos');
+        return [
+            ...names(await api(who, 'GET', `/Items?userId=${who.id}&parentId=${library.Id}&Recursive=true`)),
+            ...names(await api(who, 'GET', `/Items?userId=${who.id}&parentId=${library.Id}`)),
+            ...names(await api(who, 'GET', `/Items/Latest?userId=${who.id}&parentId=${library.Id}&limit=100`)),
+            ...names(await api(who, 'GET', `/Items/Latest?userId=${who.id}&limit=100`)),
+            ...names(await api(who, 'GET', `/Items?userId=${who.id}&Recursive=true&searchTerm=audio`)),
+            ...(await videos(who)).map(item => item.Name)
+        ];
+    };
+
+    expect(await outOfSight()).not.toContain('Alice audio');
+    expect((await playlists(await session('alice')))['Alice Songs']).toEqual(['Alice audio']);
+
+    // Played as a client plays a playlist: its items, then the song's stream.
+    const alice = await session('alice');
+    const songs = (await api(alice, 'GET', `/Items?userId=${alice.id}&Recursive=true&IncludeItemTypes=Playlist`)).Items.find(item => item.Name === 'Alice Songs');
+    const queue = await api(alice, 'GET', `/Items?userId=${alice.id}&parentId=${songs.Id}`);
+    expect(names(queue)).toEqual(['Alice audio']);
+    const song = queue.Items[0];
+    expect(song.Type).toBe('Audio');
+    const info = await api(alice, 'POST', `/Items/${song.Id}/PlaybackInfo?userId=${alice.id}`, {});
+    expect(info.MediaSources[0].MediaStreams.map(stream => stream.Type)).toContain('Audio');
+    expect((await raw(alice, 'GET', `/Audio/${song.Id}/stream?static=true&mediaSourceId=${info.MediaSources[0].Id}`)).status).toBe(200);
+
+    // Still alice's alone.
+    const bob = await session('bob');
+    expect((await raw(bob, 'GET', `/Items/${song.Id}?userId=${bob.id}`)).status).toBe(404);
+
+    // Switched off, the song joins the library under the same id, and leaves it again when on.
+    await settings({ AudioOnlyInPlaylists: false });
+    await sync();
+    expect((await video(await session('alice'), 'Alice audio'))?.Id).toBe(song.Id);
+    expect(await outOfSight()).toContain('Alice audio');
+
+    await settings({ AudioOnlyInPlaylists: true });
+    await sync();
+    expect(await outOfSight()).not.toContain('Alice audio');
+    expect((await playlists(await session('alice')))['Alice Songs']).toEqual(['Alice audio']);
+});
+
 test('renaming the library keeps every item, its id and its watch state', async () => {
     const alice = await session('alice');
     const before = await video(alice, 'Alice standalone');
@@ -308,6 +361,17 @@ test('a library scan leaves the items where they are', async () => {
     await expect.poll(async () => (await api(admin, 'GET', '/ScheduledTasks?isHidden=false')).find(task => task.Key === 'RefreshLibrary')?.State, { timeout: 60_000 }).toBe('Idle');
 
     expect((await videos(await session('alice'))).length).toBe(ALICE.length + BOB.length);
+});
+
+test('songs kept to playlists outlast the rename and the scan', async () => {
+    await synchronizationsSettle();
+    expect((await playlists(await session('alice')))['Alice Songs']).toEqual(['Alice audio']);
+
+    // Every item, the song included, is where it was: nothing to read, nothing to put back.
+    await clearYtdlLog();
+    const { result } = await sync();
+    expect(result.Status).toBe('Completed');
+    expect((await ytdlLog()).map(entry => entry.path)).toEqual(['/api/getLibraryHash']);
 });
 
 test('what ytdl-material removes leaves the library and its playlists', async () => {
