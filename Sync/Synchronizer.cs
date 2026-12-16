@@ -29,9 +29,9 @@ namespace Jellyfin.Plugin.YtdlMaterial.Sync;
 /// <para>
 /// Nothing is removed on the strength of a failure. A catalog that could not be read in full,
 /// for any reason, stops the synchronization before anything changes, and a catalog with no
-/// files at all, while the library has items, changes neither the library nor its playlists:
-/// that is far more often a wrong address or an empty test server than a deliberately emptied
-/// library.
+/// files at all, while the library has items, changes neither the library, its playlists nor
+/// who sees them: that is far more often a wrong address or an empty test server than a
+/// deliberately emptied library.
 /// </para>
 /// </remarks>
 public class Synchronizer
@@ -262,7 +262,7 @@ public class Synchronizer
         var emptyCatalog = catalog.Files.Count == 0 && state.Items.Count > 0;
         if (emptyCatalog)
         {
-            summary.Warnings.Add("ytdl-material reported no files at all, so the library and its playlists were left as they were. Check the address and key.");
+            summary.Warnings.Add("ytdl-material reported no files at all, so the library, its playlists and who sees them were left as they were. Check the address and key.");
         }
 
         await WriteItemsAsync(connection, library.Folder, catalog, plan, options, emptyCatalog, state, summary, configuration, progress, cancellationToken).ConfigureAwait(false);
@@ -276,9 +276,16 @@ public class Synchronizer
 
         progress.Report(95);
 
-        state.MultiUser = catalog.MultiUser;
-        state.Accounts = catalog.Users.Select(user => new AccountRecord { Uid = user.Uid, Name = user.Name, LibraryShared = user.LibraryShared }).ToList();
-        summary.UsersUpdated = await _access.ApplyAsync(catalog.Users, Owners(state, catalog.Users), configuration.FilterContentByUser && catalog.MultiUser, configuration.AllowUserUnfilter).ConfigureAwait(false);
+        // Nor does an empty catalog say who sees what: the wrong server may have other accounts,
+        // or be in single-user mode, which would switch filtering off. The accounts last read stay.
+        if (!emptyCatalog)
+        {
+            state.MultiUser = catalog.MultiUser;
+            state.Accounts = catalog.Users.Select(user => new AccountRecord { Uid = user.Uid, Name = user.Name, LibraryShared = user.LibraryShared }).ToList();
+        }
+
+        var known = Accounts(state);
+        summary.UsersUpdated = await _access.ApplyAsync(known, Owners(state, known), configuration.FilterContentByUser && state.MultiUser, configuration.AllowUserUnfilter).ConfigureAwait(false);
 
         if (summary.Warnings.Count == 0)
         {
