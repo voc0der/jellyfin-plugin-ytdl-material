@@ -147,8 +147,10 @@ The rules that keep it safe:
 - A catalog is either read in full or not at all. Any failure, for any account, stops the
   synchronization before anything changes; the error is shown on the settings page and the
   library is left as it was.
-- A catalog with no files at all, while the library has items, removes nothing. That is far more
-  often a wrong address or an empty test server than an emptied library.
+- A catalog with no files at all, while the library has items, changes neither the library nor
+  its playlists: no item is removed, and no playlist is emptied or removed, whatever playlists and
+  subscriptions the reply holds. That is far more often a wrong address or an empty test server
+  than an emptied library.
 - One bad record never takes the rest with it: its item is kept, a warning is shown, and the next
   synchronization reads the catalog again.
 - Whether an item exists is asked of Jellyfin's database, never its in-memory cache, which keeps

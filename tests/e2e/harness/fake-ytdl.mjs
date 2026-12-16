@@ -289,8 +289,13 @@ const server = createServer(async (req, res) => {
             if (change.share) {
                 state.users.find(u => u.uid === change.share.uid).library_shared = change.share.shared;
             }
+            if (change.emptyFiles) {
+                state.files = [];
+            }
             if (change.emptyEverything) {
                 state.files = [];
+                state.playlists = [];
+                state.subscriptions = [];
             }
             return send(res, 200, { hash: libraryHash() });
         }

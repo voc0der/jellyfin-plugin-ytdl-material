@@ -29,8 +29,9 @@ namespace Jellyfin.Plugin.YtdlMaterial.Sync;
 /// <para>
 /// Nothing is removed on the strength of a failure. A catalog that could not be read in full,
 /// for any reason, stops the synchronization before anything changes, and a catalog with no
-/// files at all, while the library has items, removes nothing either: that is far more often a
-/// wrong address or an empty test server than a deliberately emptied library.
+/// files at all, while the library has items, changes neither the library nor its playlists:
+/// that is far more often a wrong address or an empty test server than a deliberately emptied
+/// library.
 /// </para>
 /// </remarks>
 public class Synchronizer
@@ -254,10 +255,25 @@ public class Synchronizer
 
         var options = ImportOptions.From(configuration);
         var plan = CatalogPlanner.Plan(catalog, options);
-        await WriteItemsAsync(connection, library.Folder, catalog, plan, options, state, summary, configuration, progress, cancellationToken).ConfigureAwait(false);
+
+        // Asked before any item is written, which replaces what the state holds. A catalog with
+        // no files, while the library has items, is far more often a wrong address or an empty
+        // test server than an emptied library, so neither the library nor its playlists change.
+        var emptyCatalog = catalog.Files.Count == 0 && state.Items.Count > 0;
+        if (emptyCatalog)
+        {
+            summary.Warnings.Add("ytdl-material reported no files at all, so the library and its playlists were left as they were. Check the address and key.");
+        }
+
+        await WriteItemsAsync(connection, library.Folder, catalog, plan, options, emptyCatalog, state, summary, configuration, progress, cancellationToken).ConfigureAwait(false);
         progress.Report(85);
 
-        await WritePlaylistsAsync(connection, catalog, plan, state, summary, configuration, showingAll, cancellationToken).ConfigureAwait(false);
+        // Every playlist would be planned without entries, or not at all, and written so.
+        if (!emptyCatalog)
+        {
+            await WritePlaylistsAsync(connection, catalog, plan, state, summary, configuration, showingAll, cancellationToken).ConfigureAwait(false);
+        }
+
         progress.Report(95);
 
         state.MultiUser = catalog.MultiUser;
@@ -295,6 +311,7 @@ public class Synchronizer
         YtdlCatalog catalog,
         CatalogPlan plan,
         ImportOptions options,
+        bool emptyCatalog,
         SyncState state,
         SyncSummary summary,
         PluginConfiguration configuration,
@@ -346,12 +363,6 @@ public class Synchronizer
         }
 
         var inCatalog = catalog.Files.Select(file => file.Uid).ToHashSet(StringComparer.Ordinal);
-        var emptyCatalog = catalog.Files.Count == 0 && state.Items.Count > 0;
-        if (emptyCatalog)
-        {
-            summary.Warnings.Add("ytdl-material reported no files at all, so nothing was removed from the library. Check the address and key.");
-        }
-
         foreach (var (uid, record) in state.Items)
         {
             if (written.ContainsKey(uid))

@@ -229,6 +229,37 @@ public sealed class SynchronizerTests : IDisposable
         Assert.Null(_store.Load().LibraryHash);
     }
 
+    // Planned from no files, every playlist would be written empty, and one the reply no longer
+    // names would be removed.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnEmptyCatalog_LeavesEveryPlaylistAsItWas_UntilTheFilesAreBack(bool noPlaylistsEither)
+    {
+        var first = await SynchronizeOnePlaylist();
+        var playlists = _client.Json["POST getPlaylists"];
+        _playlists.ClearReceivedCalls();
+        _files.Clear();
+        if (noPlaylistsEither)
+        {
+            _client.Json["POST getPlaylists"] = (_, _) => FakeYtdlClient.Parse("{\"playlists\":[]}");
+        }
+
+        var summary = await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
+
+        Assert.Contains("playlists were left as they were", Assert.Single(summary!.Warnings), StringComparison.Ordinal);
+        Assert.Equal(1, summary.Playlists);
+        Assert.Equal(first.PlaylistId, Assert.Single(_store.Load().Playlists).Value.PlaylistId);
+        Assert.Empty(_playlists.ReceivedCalls());
+
+        // The warning left the hash unset, so the files coming back are read, and written.
+        _files.AddRange(["a", "b"]);
+        _client.Json["POST getPlaylists"] = playlists;
+        await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
+
+        await _playlists.Received(1).WriteAsync(Arg.Any<YtdlConnection>(), Arg.Is<PlannedPlaylist>(planned => planned.Uids.SequenceEqual(new[] { "a" })), Arg.Any<PlaylistAudience>(), Arg.Any<IReadOnlyDictionary<string, Guid>>(), Arg.Any<bool>(), Arg.Any<PlaylistRecord?>(), Arg.Any<CancellationToken>());
+    }
+
     [Fact]
     public async Task AFileGoneUpstream_IsRemoved_WhenDeletionsAreSynchronized()
     {
