@@ -419,10 +419,18 @@ test('switching Shorts off removes them', async () => {
     expect(await video(await session('alice'), 'Alice short')).toBeUndefined();
 });
 
-test('an empty catalog removes nothing', async () => {
-    await mutate({ emptyEverything: true });
-    const { status } = await sync();
+// No files while playlists and subscriptions are still listed, then nothing at all: neither
+// empties a playlist or removes one.
+test('an empty catalog removes nothing, from the library or its playlists', async () => {
+    const before = await playlists(await session('alice'));
+    expect(Object.values(before).flat().length).toBeGreaterThan(0);
 
-    expect(status.warnings.join(' ')).toContain('reported no files at all');
-    expect((await videos(await session('bob'))).length).toBeGreaterThan(0);
+    for (const change of [{ emptyFiles: true }, { emptyEverything: true }]) {
+        await mutate(change);
+        const { status } = await sync();
+
+        expect(status.warnings.join(' ')).toContain('reported no files at all');
+        expect((await videos(await session('bob'))).length).toBeGreaterThan(0);
+        expect(await playlists(await session('alice'))).toEqual(before);
+    }
 });

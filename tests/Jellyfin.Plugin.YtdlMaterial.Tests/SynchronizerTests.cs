@@ -229,6 +229,71 @@ public sealed class SynchronizerTests : IDisposable
         Assert.Null(_store.Load().LibraryHash);
     }
 
+    // The wrong server, in single-user mode, would switch filtering off for everyone; with other
+    // accounts, it would leave every user matched to none, seeing nothing.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnEmptyCatalog_LeavesWhoSeesWhatAsItWas(bool multiUserServer)
+    {
+        var multiUser = true;
+        var users = "{\"users\":[{\"uid\":\"alice\",\"name\":\"alice\"},{\"uid\":\"bob\",\"name\":\"bob\",\"library_shared\":true}]}";
+        _client.Json["GET config"] = (_, _) => FakeYtdlClient.Parse("{\"success\":true,\"config_file\":{\"YtdlMaterial\":{\"Advanced\":{\"multi_user_mode\":" + (multiUser ? "true" : "false") + "}}}}");
+        _client.Json["POST getUsers"] = (_, _) => FakeYtdlClient.Parse(users);
+        _client.Json["POST getAllFiles"] = (library, _) =>
+        {
+            var files = library == "alice" ? _files : [];
+            return FakeYtdlClient.Parse(JsonSerializer.Serialize(new { files = files.Select(uid => new { uid, title = uid, user_uid = "alice" }), file_count = files.Count }));
+        };
+        await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
+        _access.ClearReceivedCalls();
+
+        _files.Clear();
+        multiUser = multiUserServer;
+        users = "{\"users\":[{\"uid\":\"zoe\",\"name\":\"zoe\"}]}";
+        await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
+
+        await _access.Received(1).ApplyAsync(
+            Arg.Is<IReadOnlyList<YtdlUser>>(accounts => accounts.Select(account => account.Uid).SequenceEqual(new[] { "alice", "bob" })),
+            Arg.Any<IReadOnlyCollection<string>>(),
+            true,
+            Arg.Any<bool>());
+        var state = _store.Load();
+        Assert.True(state.MultiUser);
+        Assert.Equal(["alice", "bob"], state.Accounts.Select(account => account.Uid));
+    }
+
+    // Planned from no files, every playlist would be written empty, and one the reply no longer
+    // names would be removed.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnEmptyCatalog_LeavesEveryPlaylistAsItWas_UntilTheFilesAreBack(bool noPlaylistsEither)
+    {
+        var first = await SynchronizeOnePlaylist();
+        var playlists = _client.Json["POST getPlaylists"];
+        _playlists.ClearReceivedCalls();
+        _files.Clear();
+        if (noPlaylistsEither)
+        {
+            _client.Json["POST getPlaylists"] = (_, _) => FakeYtdlClient.Parse("{\"playlists\":[]}");
+        }
+
+        var summary = await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
+
+        Assert.Contains("were left as they were", Assert.Single(summary!.Warnings), StringComparison.Ordinal);
+        Assert.Equal(1, summary.Playlists);
+        Assert.Equal(first.PlaylistId, Assert.Single(_store.Load().Playlists).Value.PlaylistId);
+        Assert.Empty(_playlists.ReceivedCalls());
+
+        // The warning left the hash unset, so the files coming back are read, and written.
+        _files.AddRange(["a", "b"]);
+        _client.Json["POST getPlaylists"] = playlists;
+        await _synchronizer.RunAsync(Settings, new Progress<double>(), CancellationToken.None);
+
+        await _playlists.Received(1).WriteAsync(Arg.Any<YtdlConnection>(), Arg.Is<PlannedPlaylist>(planned => planned.Uids.SequenceEqual(new[] { "a" })), Arg.Any<PlaylistAudience>(), Arg.Any<IReadOnlyDictionary<string, Guid>>(), Arg.Any<bool>(), Arg.Any<PlaylistRecord?>(), Arg.Any<CancellationToken>());
+    }
+
     [Fact]
     public async Task AFileGoneUpstream_IsRemoved_WhenDeletionsAreSynchronized()
     {
