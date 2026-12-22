@@ -563,6 +563,33 @@ public sealed class NewUserAccessTests : IDisposable
 
         Assert.Equal(["ytdl-material:alice"], dave.GetPreference(PreferenceKind.BlockedTags));
     }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task ANewUser_IsLeftAlone_WhileThereIsNothingToFilter(bool enabled, bool synchronized)
+    {
+        PluginTestHost.WithConfiguration(new PluginConfiguration { Enabled = enabled });
+        var paths = new PluginPaths(_directory.Path);
+        var store = new SyncStateStore(paths, new ListLogger<SyncStateStore>());
+        var state = store.Load();
+        state.MultiUser = true;
+        state.Accounts = [new AccountRecord { Uid = "alice", Name = "alice" }];
+        if (synchronized)
+        {
+            state.Items["u1"] = new ItemRecord { ItemId = Guid.NewGuid(), Owner = "alice" };
+        }
+
+        store.Save(state);
+        var userManager = Substitute.For<IUserManager>();
+        var dave = new User("dave", "Default", "Default");
+        var access = new AccessWriter(userManager, new UserChoiceStore(paths, new ListLogger<UserChoiceStore>()), new ListLogger<AccessWriter>());
+
+        await new NewUserAccess(access, store).OnEvent(new UserCreatedEventArgs(dave));
+
+        Assert.Empty(dave.GetPreference(PreferenceKind.BlockedTags));
+        await userManager.DidNotReceiveWithAnyArgs().UpdateUserAsync(default!);
+    }
 }
 
 [Collection("PluginInstance")]
@@ -620,6 +647,7 @@ public class SmallPiecesTests
         var video = new Video { ProviderIds = new Dictionary<string, string> { [ItemWriter.SourceUrlProvider] = "https://www.youtube.com/watch?v=abc" } };
         var hostile = new Video { ProviderIds = new Dictionary<string, string> { [ItemWriter.SourceUrlProvider] = "javascript:alert(1)" } };
 
+        Assert.Equal("Source", provider.Name);
         Assert.Equal(["https://www.youtube.com/watch?v=abc"], provider.GetExternalUrls(video));
         Assert.Empty(provider.GetExternalUrls(hostile));
         Assert.Empty(provider.GetExternalUrls(new Video()));

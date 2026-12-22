@@ -34,6 +34,7 @@ public class YtdlConnectionTests
     [InlineData("   ")]
     [InlineData("key with spaces")]
     [InlineData("line\nbreak")]
+    [InlineData("ключ")]
     public void Create_RefusesKeysThatCannotTravelInAHeader(string key)
     {
         Assert.Throws<YtdlConfigurationException>(() => YtdlConnection.Create("http://ytdl:17442", key));
@@ -73,7 +74,18 @@ public class YtdlConnectionTests
         Assert.Null(connection.BuildPlaybackLink("/api/stream?uid=abc&playback_token=" + token + "&library=x", "abc"));
         Assert.Null(connection.BuildPlaybackLink("https://evil.example/api/stream?uid=abc&playback_token=" + token, "abc"));
         Assert.Null(connection.BuildPlaybackLink("/api/stream?uid=abc&playback_token=short", "abc"));
+        Assert.Null(connection.BuildPlaybackLink("/api/stream?uid=abc&playback_token", "abc"));
         Assert.Null(connection.BuildPlaybackLink(null, "abc"));
+    }
+
+    // The token goes back out in a URL, so it must be the plain token ytdl-material issues.
+    [Theory]
+    [InlineData("%2F%2Faaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+    [InlineData("aaaaaaaaaaaaaaaaaaaa%0D%0AX-Injected")]
+    [InlineData("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+    public void BuildPlaybackLink_RefusesATokenThatIsNotAPlainToken(string token)
+    {
+        Assert.Null(Connections.Default().BuildPlaybackLink("/api/stream?uid=abc&playback_token=" + token, "abc"));
     }
 }
 
@@ -109,6 +121,35 @@ public class YtdlSecretSourceTests
         Assert.Null(source.GetEnvironmentApiKey());
         Assert.Equal("stored", source.ResolveApiKey(new PluginConfiguration { AdminApiKey = " stored " }));
         Assert.Null(source.ResolveApiKey(new PluginConfiguration()));
+    }
+
+    // The settings page makes the key's field inert when the environment supplies the key.
+    [Fact]
+    public void TheConfiguration_SaysWhetherTheEnvironmentSuppliesTheKey()
+    {
+        string[] variables = [YtdlSecretSource.ApiKeyVariable, YtdlSecretSource.ApiKeyFileVariable];
+        var previous = variables.ToDictionary(name => name, Environment.GetEnvironmentVariable);
+        var configuration = new PluginConfiguration { AdminApiKey = "stored" };
+        try
+        {
+            foreach (var name in variables)
+            {
+                Environment.SetEnvironmentVariable(name, null);
+            }
+
+            Assert.False(configuration.AdminApiKeyFromEnvironment);
+
+            Environment.SetEnvironmentVariable(YtdlSecretSource.ApiKeyVariable, "from-env");
+
+            Assert.True(configuration.AdminApiKeyFromEnvironment);
+        }
+        finally
+        {
+            foreach (var (name, value) in previous)
+            {
+                Environment.SetEnvironmentVariable(name, value);
+            }
+        }
     }
 
     [Fact]

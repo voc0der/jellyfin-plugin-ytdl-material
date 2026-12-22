@@ -132,17 +132,6 @@ public class PlaybackPreparer
     }
 
     /// <summary>
-    /// Gets a link to a file's copy, without waiting for the copy, for streaming it.
-    /// </summary>
-    /// <param name="connection">The server.</param>
-    /// <param name="uid">The file's id.</param>
-    /// <param name="owner">The account that owns it, or <c>null</c> in single-user mode.</param>
-    /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>The link.</returns>
-    public virtual Task<Uri> GetLinkAsync(YtdlConnection connection, string uid, string? owner, CancellationToken cancellationToken)
-        => GetLinkAsync(connection, uid, owner, _time.GetUtcNow() + RequestTimeout, cancellationToken);
-
-    /// <summary>
     /// Forgets a file's link, so the next request makes a new one.
     /// </summary>
     /// <param name="uid">The file's id.</param>

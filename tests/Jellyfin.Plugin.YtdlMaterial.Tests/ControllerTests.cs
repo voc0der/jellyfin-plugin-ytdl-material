@@ -186,6 +186,35 @@ public sealed class StreamControllerTests : IDisposable
         Assert.Equal(502, Assert.IsType<StatusCodeResult>(result).StatusCode);
     }
 
+    // By then the status and headers have gone out, so the response can only end early.
+    [Fact]
+    public async Task AStreamThatBreaksOffPartWay_JustEnds()
+    {
+        _client.Stream = (_, _) => new HttpResponseMessage(HttpStatusCode.OK) { Content = new BreakingContent([1, 2, 3]) };
+        var controller = Controller();
+
+        var result = await controller.GetStream("u1", "original", _signer.Sign(StreamVariant.Original, "u1"));
+
+        Assert.IsType<EmptyResult>(result);
+        Assert.Equal(200, controller.HttpContext.Response.StatusCode);
+        Assert.Equal([1, 2, 3], ((MemoryStream)controller.HttpContext.Response.Body).ToArray());
+    }
+
+    private sealed class BreakingContent(byte[] beforeTheBreak) : HttpContent
+    {
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+        {
+            await stream.WriteAsync(beforeTheBreak);
+            throw new IOException("connection reset");
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+    }
+
     [Fact]
     public async Task ACopyYtdlMaterialCannotMake_IsUnavailable()
     {
@@ -360,7 +389,8 @@ public sealed class YtdlMaterialControllerTests : IDisposable
     public async Task Test_IsRateLimited()
     {
         PluginTestHost.WithConfiguration(new PluginConfiguration());
-        var controller = Controller(limiter: new AdminRateLimiter(1, TimeSpan.FromMinutes(1)));
+        using var limiter = new AdminRateLimiter(1, TimeSpan.FromMinutes(1));
+        var controller = Controller(limiter: limiter);
 
         await controller.TestConnection(new TestConnectionRequest { Url = "http://ytdl:17442", ApiKey = "k" }, CancellationToken.None);
         var second = await controller.TestConnection(new TestConnectionRequest { Url = "http://ytdl:17442", ApiKey = "k" }, CancellationToken.None);
@@ -402,7 +432,8 @@ public sealed class YtdlMaterialControllerTests : IDisposable
     public void Synchronize_IsRateLimited()
     {
         PluginTestHost.WithConfiguration(new PluginConfiguration());
-        var controller = Controller(limiter: new AdminRateLimiter(1, TimeSpan.FromMinutes(1)));
+        using var limiter = new AdminRateLimiter(1, TimeSpan.FromMinutes(1));
+        var controller = Controller(limiter: limiter);
 
         controller.Synchronize();
 

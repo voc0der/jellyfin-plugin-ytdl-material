@@ -264,6 +264,13 @@ public sealed class CompatibleSourceProviderTests : IDisposable
         PluginTestHost.WithConfiguration(new PluginConfiguration { AllowYtdlTranscoding = false });
         Assert.Empty(await _provider.GetMediaSources(Item("u1"), CancellationToken.None));
     }
+
+    // Every source is offered with RequiresOpening off, so Jellyfin never has cause to ask.
+    [Fact]
+    public async Task OpeningASource_IsNotSupported()
+    {
+        await Assert.ThrowsAsync<NotSupportedException>(() => _provider.OpenMediaSource("token", [], CancellationToken.None));
+    }
 }
 
 [Collection("PluginInstance")]

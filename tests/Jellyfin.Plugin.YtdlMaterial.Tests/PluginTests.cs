@@ -76,6 +76,7 @@ public class PluginTests
     }
 }
 
+[Collection("PluginInstance")]
 public class PluginConfigurationTests
 {
     [Fact]
