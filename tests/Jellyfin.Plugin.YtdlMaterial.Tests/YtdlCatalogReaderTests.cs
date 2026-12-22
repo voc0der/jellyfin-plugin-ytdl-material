@@ -85,6 +85,26 @@ public class YtdlCatalogReaderTests
     }
 
     [Fact]
+    public async Task ACountThatMovesBetweenPages_IsReadAgain()
+    {
+        // A file is removed after the first page of the first read, so the pages that follow
+        // may have shifted past one that was never seen.
+        var all = Enumerable.Range(0, 600).Select(i => "f" + i.ToString("D4")).ToArray();
+        var pages = 0;
+        var client = Server(SingleUserConfig, (_, start) =>
+        {
+            var current = ++pages == 1 ? all : all[1..];
+            return Files(current.Skip(start).Take(YtdlCatalogReader.PageSize), null, current.Length);
+        });
+        var reader = new YtdlCatalogReader(client, new ListLogger<YtdlCatalogReader>());
+
+        var catalog = await reader.ReadAsync(Connections.Default(), CancellationToken.None);
+
+        Assert.Equal(all[1..], catalog.Files.Select(file => file.Uid).Order());
+        Assert.Equal(2, client.Calls.Count(call => call.Path == "getAllFiles" && call.Body.Contains("[0,", StringComparison.Ordinal)));
+    }
+
+    [Fact]
     public async Task ALibraryThatNeverHoldsStill_FailsRatherThanReturningPart()
     {
         var client = Server(SingleUserConfig, (_, _) => Files(["a"], null, 5));

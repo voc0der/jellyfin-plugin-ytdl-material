@@ -198,6 +198,16 @@ public sealed class UserSettingsControllerTests : IDisposable
     }
 
     [Fact]
+    public async Task Post_WithoutABody_IsRefused_AndChangesNothing()
+    {
+        var result = await Controller().SetUserSettings(null);
+
+        Assert.IsType<BadRequestResult>(result.Result);
+        Assert.False(_choices.ShowsAllLibraries(_carol.Id));
+        _taskManager.DidNotReceive().QueueScheduledTask<SynchronizeTask>();
+    }
+
+    [Fact]
     public async Task Post_WithoutAUser_IsRefused()
     {
         _authorization.GetAuthorizationInfo(Arg.Any<HttpContext>()).Returns(Task.FromResult(new AuthorizationInfo()));

@@ -296,6 +296,22 @@ public class PlaybackInfoFilterTests
         Assert.Equal(PlaybackErrorCode.NotAllowed, info.ErrorCode);
     }
 
+    // Another plugin's source for the item is neither the original nor the copy, so whether it
+    // plays is not this plugin's to decide.
+    [Fact]
+    public async Task ASourceThatIsNotThePlugins_IsLeftOffered()
+    {
+        var calls = new List<int>();
+        var other = new MediaSourceInfo { Id = "another-plugins-source", SupportsDirectPlay = false };
+        var info = new PlaybackInfoResponse { MediaSources = [other] };
+
+        await PlaybackInfoFilter.AdjustAsync(info, ItemId, new PluginConfiguration(), Ready(calls));
+
+        Assert.Same(other, Assert.Single(info.MediaSources));
+        Assert.Null(info.ErrorCode);
+        Assert.Empty(calls);
+    }
+
     [Fact]
     public async Task AskingForTheCopyAlone_PreparesIt()
     {
@@ -485,5 +501,20 @@ public class PlaybackPreparerTests
 
         Assert.NotNull(prepared.Link);
         Assert.Equal(2, asked);
+    }
+
+    [Fact]
+    public async Task ALinkPoolStillFullAtTheTimeout_IsReported()
+    {
+        var client = new FakeYtdlClient();
+        client.Json["POST createPlaybackLink"] = (_, _) => throw new YtdlApiException(HttpStatusCode.ServiceUnavailable, "no playback links to spare");
+        var preparer = new PlaybackPreparer(client, new ListLogger<PlaybackPreparer>());
+
+        var prepared = await preparer.PrepareAsync(Connections.Default(), "u1", null, TimeSpan.Zero, CancellationToken.None);
+
+        Assert.Null(prepared.Link);
+        Assert.Equal("no playback links to spare", prepared.Problem);
+        Assert.Single(client.Calls);
+        Assert.Empty(client.Streams);
     }
 }
