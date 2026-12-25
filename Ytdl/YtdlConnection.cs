@@ -1,6 +1,5 @@
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace Jellyfin.Plugin.YtdlMaterial.Ytdl;
 
@@ -12,8 +11,10 @@ namespace Jellyfin.Plugin.YtdlMaterial.Ytdl;
 /// checked to still be under it. The key travels only to that root: the HTTP client refuses
 /// redirects, so a bearer credential is never carried to another host.
 /// </remarks>
-public sealed partial class YtdlConnection
+public sealed class YtdlConnection
 {
+    private const int MaxApiKeyLength = 512;
+
     private YtdlConnection(Uri baseUri, string apiKey)
     {
         BaseUri = baseUri;
@@ -61,7 +62,7 @@ public sealed partial class YtdlConnection
 
         // The key reaches an HTTP header verbatim, so anything outside visible ASCII could split
         // or corrupt it. Generated keys are ytdl_admin_ followed by base64url.
-        if (!ApiKeyPattern().IsMatch(key))
+        if (key.Length > MaxApiKeyLength || !key.All(character => character is >= '!' and <= '~'))
         {
             throw new YtdlConfigurationException("ytdl-material's admin API key must be one line of letters, numbers and punctuation, as shown when it was generated.");
         }
@@ -190,7 +191,7 @@ public sealed partial class YtdlConnection
             }
         }
 
-        if (uid is null || token is null || !string.Equals(uid, expectedUid, StringComparison.Ordinal) || !PlaybackTokenPattern().IsMatch(token))
+        if (uid is null || token is null || !string.Equals(uid, expectedUid, StringComparison.Ordinal) || !IsPlainToken(token))
         {
             return null;
         }
@@ -201,9 +202,8 @@ public sealed partial class YtdlConnection
     /// <inheritdoc />
     public override string ToString() => "ytdl-material at " + BaseUri.GetLeftPart(UriPartial.Authority);
 
-    [GeneratedRegex(@"^[\x21-\x7E]{1,512}$")]
-    private static partial Regex ApiKeyPattern();
-
-    [GeneratedRegex(@"^[A-Za-z0-9_-]{16,128}$")]
-    private static partial Regex PlaybackTokenPattern();
+    // Base64url, at a length ytdl-material could have issued.
+    private static bool IsPlainToken(string token)
+        => token.Length is >= 16 and <= 128
+            && token.All(character => char.IsAsciiLetterOrDigit(character) || character is '_' or '-');
 }
