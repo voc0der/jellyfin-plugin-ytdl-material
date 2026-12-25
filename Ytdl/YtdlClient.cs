@@ -271,10 +271,10 @@ public sealed class YtdlClient : IYtdlClient
 
         try
         {
+            using var accumulator = new MemoryStream();
             var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
             await using (stream.ConfigureAwait(false))
             {
-                using var accumulator = new MemoryStream();
                 var buffer = new byte[ReadBufferSize];
                 int read;
                 while ((read = await stream.ReadAsync(buffer, token).ConfigureAwait(false)) > 0)
@@ -286,9 +286,9 @@ public sealed class YtdlClient : IYtdlClient
 
                     accumulator.Write(buffer, 0, read);
                 }
-
-                return accumulator.ToArray();
             }
+
+            return accumulator.ToArray();
         }
         catch (OperationCanceledException ex) when (!callerToken.IsCancellationRequested)
         {
