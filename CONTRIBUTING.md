@@ -39,6 +39,22 @@ The rules in [docs/DESIGN.md](docs/DESIGN.md) are requirements: never remove any
 a failed or incomplete read, never let a client reach ytdl-material, never fall back to another
 account's view. A change that breaks one of them is a bug even if every test passes.
 
+## Fuzzing
+
+The fuzz tests feed the signed stream and playback links, the URLs that ytdl-material's credentials
+are sent to and the log sanitizer thousands of hostile variations, each checked against the rules
+in `docs/DESIGN.md`. A plain `dotnet test` runs 64 inputs per test; the **Fuzz** workflow runs
+2,000, and 10,000 weekly. To run or replay a campaign:
+
+```bash
+FUZZ_SEED=7331 FUZZ_ITERATIONS=2000 dotnet test tests/Jellyfin.Plugin.YtdlMaterial.Tests \
+  --configuration Release --filter 'Category=Fuzz'
+```
+
+A failure writes the input, seed and iteration to `artifacts/fuzz/<target>.json` (or
+`FUZZ_ARTIFACTS`), and the workflow keeps them as an artifact. Fix the check, then add the input as
+a unit test beside the others it belongs with.
+
 ## Coverage
 
 The coverage badge in the README is a **manually updated** number, measured the same way as the

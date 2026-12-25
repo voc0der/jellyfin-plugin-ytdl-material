@@ -1,0 +1,14 @@
+# Who can call each route this plugin adds to Jellyfin. Lint fails when the code differs from
+# this list. After an intended change, update it with:
+#   python3 ../jellyfin-plugins/plugin-ci/check-routes.py --write
+#
+# anyone: no sign-in. user: any signed-in user. admin: administrators only.
+
+anyone  GET      /Plugins/YtdlMaterial/ClientScript
+admin   GET      /Plugins/YtdlMaterial/Status
+anyone  GET      /Plugins/YtdlMaterial/Stream/{uid}
+anyone  HEAD     /Plugins/YtdlMaterial/Stream/{uid}
+admin   POST     /Plugins/YtdlMaterial/Synchronize
+admin   POST     /Plugins/YtdlMaterial/Test
+user    GET      /Plugins/YtdlMaterial/UserSettings
+user    POST     /Plugins/YtdlMaterial/UserSettings
