@@ -41,6 +41,13 @@ public class YtdlConnectionTests
     }
 
     [Fact]
+    public void Create_RefusesAKeyTooLongToBeOne()
+    {
+        Assert.Equal(512, YtdlConnection.Create("http://ytdl:17442", new string('k', 512)).ApiKey.Length);
+        Assert.Throws<YtdlConfigurationException>(() => YtdlConnection.Create("http://ytdl:17442", new string('k', 513)));
+    }
+
+    [Fact]
     public void Build_StaysUnderTheApiRoot()
     {
         var connection = YtdlConnection.Create("https://example.org/ytdl", "ytdl_admin_x");
@@ -82,6 +89,7 @@ public class YtdlConnectionTests
     [Theory]
     [InlineData("%2F%2Faaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
     [InlineData("aaaaaaaaaaaaaaaaaaaa%0D%0AX-Injected")]
+    [InlineData("aaaaaaaaaaaaaaaaaaaa%0A")]
     [InlineData("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
     public void BuildPlaybackLink_RefusesATokenThatIsNotAPlainToken(string token)
     {
