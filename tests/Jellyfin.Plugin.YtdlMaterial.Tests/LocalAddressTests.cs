@@ -217,6 +217,7 @@ public class LogSanitizerTests
     [InlineData("line\r\nforged entry", "line??forged entry")]
     [InlineData("bidi\u202Eoverride", "bidi?override")]
     [InlineData("sep\u2028arator", "sep?arator")]
+    [InlineData("tag\U000E0001character", "tag?character")]
     [InlineData("emoji 🎬 kept", "emoji 🎬 kept")]
     public void ForLog_NeutralizesWhatCouldForgeALine(string? value, string expected)
     {

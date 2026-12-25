@@ -1,4 +1,5 @@
-using System.Text.RegularExpressions;
+using System.Globalization;
+using System.Text;
 
 namespace Jellyfin.Plugin.YtdlMaterial.Security;
 
@@ -9,7 +10,7 @@ namespace Jellyfin.Plugin.YtdlMaterial.Security;
 /// Values that reach the log from a request or from ytdl-material pass through here, so a
 /// value cannot start a forged second entry or reorder the one carrying it (CWE-117).
 /// </remarks>
-public static partial class LogSanitizer
+public static class LogSanitizer
 {
     private const int MaxLoggedLength = 256;
 
@@ -26,11 +27,32 @@ public static partial class LogSanitizer
         }
 
         var bounded = value.Length <= MaxLoggedLength ? value : value[..MaxLoggedLength] + "...";
-        return UnsafeForLog().Replace(bounded, "?");
+
+        // Judged a code point at a time, not a UTF-16 unit at a time: a format character outside the
+        // BMP, such as the tag characters that can hide text inside a line, is a surrogate pair, and
+        // a pattern over units lets it through. A lone surrogate comes out as U+FFFD.
+        var sanitized = new StringBuilder(bounded.Length);
+        Span<char> units = stackalloc char[2];
+        foreach (var rune in bounded.EnumerateRunes())
+        {
+            if (IsUnsafeForLog(rune))
+            {
+                sanitized.Append('?');
+            }
+            else
+            {
+                sanitized.Append(units[..rune.EncodeToUtf16(units)]);
+            }
+        }
+
+        return sanitized.ToString();
     }
 
-    // Cc covers line breaks, Cf bidi overrides, and Zl/Zp the separators many viewers break on.
-    // Not the whole C group: Cs would mangle every character outside the BMP.
-    [GeneratedRegex(@"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]")]
-    private static partial Regex UnsafeForLog();
+    // Control covers line breaks, Format bidi overrides and tag characters, and the last two the
+    // separators many viewers break on.
+    private static bool IsUnsafeForLog(Rune rune)
+        => Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control
+            or UnicodeCategory.Format
+            or UnicodeCategory.LineSeparator
+            or UnicodeCategory.ParagraphSeparator;
 }
