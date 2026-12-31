@@ -26,4 +26,5 @@ jobs:
       coverage-minimum: 100
       page-scripts: |
         Configuration/configPage.html
+        Web/pageLoader.js
         Web/userSettings.js

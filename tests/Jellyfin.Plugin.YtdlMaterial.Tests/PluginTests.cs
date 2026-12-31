@@ -51,7 +51,7 @@ public class PluginTests
     [Fact]
     public void Plugin_EmbedsTheUserSettingsScript()
     {
-        using var stream = typeof(Plugin).Assembly.GetManifestResourceStream(Api.UserSettingsController.ClientScriptResource);
+        using var stream = typeof(Plugin).Assembly.GetManifestResourceStream(Web.ClientScriptMiddleware.ClientScriptResource);
 
         Assert.NotNull(stream);
         using var reader = new StreamReader(stream);

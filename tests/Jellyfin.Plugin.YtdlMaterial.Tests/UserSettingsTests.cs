@@ -11,6 +11,7 @@ using Jellyfin.Plugin.YtdlMaterial.Web;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Net;
 using MediaBrowser.Common.Plugins;
+using MediaBrowser.Controller.Authentication;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Model.Entities;
@@ -225,20 +226,7 @@ public sealed class UserSettingsControllerTests : IDisposable
 
         Assert.IsType<NotFoundResult>((await controller.GetUserSettings()).Result);
         Assert.IsType<NotFoundResult>((await controller.SetUserSettings(new UserSettingsRequest { ShowAllLibraries = true })).Result);
-        Assert.IsType<NotFoundResult>(controller.GetClientScript());
         Assert.False(_choices.ShowsAllLibraries(_carol.Id));
-    }
-
-    [Fact]
-    public void TheScript_IsServed_Uncached()
-    {
-        var controller = Controller();
-
-        var result = Assert.IsType<FileStreamResult>(controller.GetClientScript());
-
-        Assert.StartsWith("text/javascript", result.ContentType, StringComparison.Ordinal);
-        Assert.Equal("no-cache", controller.Response.Headers.CacheControl.ToString());
-        result.FileStream.Dispose();
     }
 }
 
@@ -249,6 +237,8 @@ public sealed class ClientScriptMiddlewareTests : IDisposable
 
     private readonly TempDirectory _directory = new();
     private readonly List<LocalPlugin> _plugins = [new("/plugins/ytdl-material", true, new PluginManifest { Id = Plugin.PluginId, Status = PluginStatus.Active, Name = "ytdl-material" })];
+
+    private readonly IAuthService _authService = Substitute.For<IAuthService>();
 
     public ClientScriptMiddlewareTests()
     {
@@ -308,7 +298,7 @@ public sealed class ClientScriptMiddlewareTests : IDisposable
                 seen = inner.Request;
                 await page(inner);
             },
-            baseUrl).InvokeAsync(context);
+            baseUrl).InvokeAsync(context, _authService);
 
         var body = Body(context);
         Assert.Contains(ClientScriptMiddleware.ScriptTag + "</head>", body, StringComparison.Ordinal);
@@ -316,6 +306,53 @@ public sealed class ClientScriptMiddlewareTests : IDisposable
         Assert.False(context.Response.Headers.ContainsKey("ETag"));
         Assert.False(seen!.Headers.ContainsKey("Accept-Encoding"));
         Assert.False(seen.Headers.ContainsKey("If-None-Match"));
+    }
+
+    [Fact]
+    public void WhatEveryoneCanRead_NamesNothing()
+    {
+        Assert.StartsWith("<script>(function () {", ClientScriptMiddleware.ScriptTag, StringComparison.Ordinal);
+        Assert.DoesNotContain("ytdl", ClientScriptMiddleware.ScriptTag, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("plugin", ClientScriptMiddleware.ScriptTag, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("//", ClientScriptMiddleware.ScriptTag, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ASignedInUser_GetsTheScript_Unstored()
+    {
+        _authService.Authenticate(Arg.Any<HttpRequest>()).Returns(new AuthorizationInfo { User = new User("carol", "a", "b") });
+        var context = Request("/web/index.html");
+        context.Request.Headers.Accept = "text/javascript";
+
+        await Middleware(_ => throw new InvalidOperationException("Answered before the page is.")).InvokeAsync(context, _authService);
+
+        Assert.Equal("text/javascript; charset=utf-8", context.Response.ContentType);
+        Assert.Equal("no-store", context.Response.Headers.CacheControl.ToString());
+        Assert.Contains("Plugins/YtdlMaterial/UserSettings", Body(context), StringComparison.Ordinal);
+    }
+
+    // The same page that a browser gets, so asking does not tell anyone that there is a script.
+    [Theory]
+    [InlineData("no login")]
+    [InlineData("invalid login")]
+    [InlineData("API key")]
+    public async Task AnyoneElse_GetsThePage(string caller)
+    {
+        _authService.Authenticate(Arg.Any<HttpRequest>()).Returns<AuthorizationInfo>(_ => caller switch
+        {
+            "no login" => throw new AuthenticationException("Request does not contain a token."),
+            "invalid login" => throw new SecurityException("Invalid token."),
+            _ => new AuthorizationInfo(),
+        });
+        var context = Request("/web/index.html");
+        context.Request.Headers.Accept = "text/javascript";
+        var browser = Request("/web/index.html");
+
+        await Middleware(ServesThePage()).InvokeAsync(context, _authService);
+        await Middleware(ServesThePage()).InvokeAsync(browser, _authService);
+
+        Assert.Equal(Body(browser), Body(context));
+        Assert.Equal("text/html", context.Response.ContentType);
     }
 
     [Theory]
@@ -329,7 +366,7 @@ public sealed class ClientScriptMiddlewareTests : IDisposable
         RequestDelegate page = ServesThePage();
 
         // The last case: the page, but under another base URL than Jellyfin's.
-        await Middleware(page, path == "/web/" && method == "GET" ? "/jellyfin" : string.Empty).InvokeAsync(context);
+        await Middleware(page, path == "/web/" && method == "GET" ? "/jellyfin" : string.Empty).InvokeAsync(context, _authService);
 
         Assert.Equal(Page, Body(context));
         Assert.Equal("gzip, br", context.Request.Headers.AcceptEncoding.ToString());
@@ -341,7 +378,7 @@ public sealed class ClientScriptMiddlewareTests : IDisposable
         PluginTestHost.WithConfiguration(new PluginConfiguration { AllowUserUnfilter = false });
         var context = Request("/web/");
 
-        await Middleware(ServesThePage()).InvokeAsync(context);
+        await Middleware(ServesThePage()).InvokeAsync(context, _authService);
 
         Assert.Equal(Page, Body(context));
         Assert.Equal("gzip, br", context.Request.Headers.AcceptEncoding.ToString());
@@ -353,7 +390,7 @@ public sealed class ClientScriptMiddlewareTests : IDisposable
         _plugins[0] = new LocalPlugin("/plugins/ytdl-material", true, new PluginManifest { Id = Plugin.PluginId, Status = PluginStatus.Disabled, Name = "ytdl-material" });
         var context = Request("/web/");
 
-        await Middleware(ServesThePage()).InvokeAsync(context);
+        await Middleware(ServesThePage()).InvokeAsync(context, _authService);
 
         Assert.Equal(Page, Body(context));
     }
@@ -363,7 +400,7 @@ public sealed class ClientScriptMiddlewareTests : IDisposable
     {
         var context = Request("/web/");
 
-        await Middleware(ServesThePage(StatusCodes.Status404NotFound)).InvokeAsync(context);
+        await Middleware(ServesThePage(StatusCodes.Status404NotFound)).InvokeAsync(context, _authService);
 
         Assert.Equal(StatusCodes.Status404NotFound, context.Response.StatusCode);
         Assert.Equal(Page, Body(context));
@@ -372,10 +409,10 @@ public sealed class ClientScriptMiddlewareTests : IDisposable
 
     [Theory]
     [InlineData("<html><body>no head</body></html>")]
-    [InlineData("<html><head>" + ClientScriptMiddleware.ScriptTag + "</head></html>")]
+    [InlineData("<html><head>{0}</head></html>")]
     public void TheScript_IsAddedOnlyToAHead_AndOnlyOnce(string page)
     {
-        var bytes = Encoding.UTF8.GetBytes(page);
+        var bytes = Encoding.UTF8.GetBytes(page.Replace("{0}", ClientScriptMiddleware.ScriptTag, StringComparison.Ordinal));
 
         Assert.False(ClientScriptMiddleware.TryAddScript(bytes, out var result));
         Assert.Same(bytes, result);
@@ -396,6 +433,7 @@ public class ClientScriptStartupTests
         var services = new ServiceCollection()
             .AddSingleton(configuration)
             .AddSingleton(plugins)
+            .AddSingleton(Substitute.For<IAuthService>())
             .BuildServiceProvider();
         var app = new ApplicationBuilder(services);
         var reached = false;
