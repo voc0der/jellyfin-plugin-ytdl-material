@@ -16,8 +16,7 @@ using YtdlMaterialPlugin = Jellyfin.Plugin.YtdlMaterial.Plugin;
 namespace Jellyfin.Plugin.YtdlMaterial.Api;
 
 /// <summary>
-/// What a signed-in user chooses for themselves, and the script that offers the choice on
-/// jellyfin-web's Home settings.
+/// What a signed-in user chooses for themselves.
 /// </summary>
 /// <remarks>
 /// Any signed-in user may read and make their own choice, and only their own: the user is the one
@@ -30,11 +29,6 @@ namespace Jellyfin.Plugin.YtdlMaterial.Api;
 [Route("Plugins/YtdlMaterial")]
 public class UserSettingsController : ControllerBase
 {
-    /// <summary>
-    /// The embedded script's resource name.
-    /// </summary>
-    internal const string ClientScriptResource = "Jellyfin.Plugin.YtdlMaterial.Web.userSettings.js";
-
     private readonly IPluginManager _pluginManager;
     private readonly IAuthorizationContext _authorizationContext;
     private readonly UserChoiceStore _choices;
@@ -140,34 +134,6 @@ public class UserSettingsController : ControllerBase
         }
 
         return Describe(user, configuration, state);
-    }
-
-    /// <summary>
-    /// Gets the script that offers the choice on jellyfin-web's Home settings.
-    /// </summary>
-    /// <remarks>
-    /// Anonymous, as jellyfin-web loads it before anyone signs in. It holds nothing but the page
-    /// logic; everything it shows comes from <see cref="GetUserSettings"/>.
-    /// </remarks>
-    /// <response code="200">The script.</response>
-    /// <response code="404">The plugin is not active.</response>
-    /// <returns>The script.</returns>
-    [HttpGet("ClientScript")]
-    [AllowAnonymous]
-    [ProducesResponseType(StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public ActionResult GetClientScript()
-    {
-        var script = YtdlMaterialPlugin.IsActive(_pluginManager)
-            ? typeof(UserSettingsController).Assembly.GetManifestResourceStream(ClientScriptResource)
-            : null;
-        if (script is null)
-        {
-            return NotFound();
-        }
-
-        Response.Headers.CacheControl = "no-cache";
-        return File(script, "text/javascript; charset=utf-8");
     }
 
     /// <summary>

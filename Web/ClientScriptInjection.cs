@@ -3,6 +3,8 @@ using Jellyfin.Plugin.YtdlMaterial.Configuration;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Net;
 using MediaBrowser.Common.Plugins;
+using MediaBrowser.Controller.Authentication;
+using MediaBrowser.Controller.Net;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -33,8 +35,12 @@ internal sealed class ClientScriptStartupFilter : IStartupFilter
 /// <para>
 /// jellyfin-web has no way for a server plugin to add to its pages, so the script is added where
 /// jellyfin-web is served: the page Jellyfin answers <c>/web/</c> and <c>/web/index.html</c> with
-/// gets one script tag before <c>&lt;/head&gt;</c>. Nothing on disk changes, so removing the
-/// plugin removes the script.
+/// gets one before <c>&lt;/head&gt;</c>. Nothing on disk changes, so removing the plugin removes it.
+/// </para>
+/// <para>
+/// Anyone can read that page, so what is added to it does not say that this plugin is installed: it
+/// waits until someone is signed in, and then asks for the page again with their login. That request
+/// is answered with the script itself, and only when the login is valid. Any other gets the page.
 /// </para>
 /// <para>
 /// Only while users may unfilter content: otherwise every request passes straight through and
@@ -46,9 +52,12 @@ internal sealed class ClientScriptStartupFilter : IStartupFilter
 internal sealed class ClientScriptMiddleware
 {
     /// <summary>
-    /// The tag added to jellyfin-web's page. Relative, so it follows Jellyfin's base URL.
+    /// The resource name of the script that offers the choice, for signed-in users.
     /// </summary>
-    internal const string ScriptTag = "<script defer=\"defer\" src=\"../Plugins/YtdlMaterial/ClientScript\"></script>";
+    internal const string ClientScriptResource = "Jellyfin.Plugin.YtdlMaterial.Web.userSettings.js";
+
+    private const string LoaderResource = "Jellyfin.Plugin.YtdlMaterial.Web.pageLoader.js";
+    private const string ScriptType = "text/javascript";
 
     private readonly RequestDelegate _next;
     private readonly IPluginManager _pluginManager;
@@ -83,16 +92,33 @@ internal sealed class ClientScriptMiddleware
     }
 
     /// <summary>
+    /// Gets what is added to jellyfin-web's page: the loader, without its comments.
+    /// </summary>
+    internal static string ScriptTag { get; } = "<script>"
+        + string.Join('\n', Read(LoaderResource).Split('\n').Where(line => line.Length > 0 && !line.StartsWith("//", StringComparison.Ordinal)))
+        + "</script>";
+
+    /// <summary>
     /// Handles one request.
     /// </summary>
     /// <param name="context">The request.</param>
+    /// <param name="authService">Jellyfin's check of a request's login.</param>
     /// <returns>A task.</returns>
-    public async Task InvokeAsync(HttpContext context)
+    public async Task InvokeAsync(HttpContext context, IAuthService authService)
     {
         ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(authService);
         if (!IsWebClientPage(context.Request) || !IsWanted())
         {
             await _next(context).ConfigureAwait(false);
+            return;
+        }
+
+        if (context.Request.Headers.Accept == ScriptType && await IsSignedInAsync(context.Request, authService).ConfigureAwait(false))
+        {
+            context.Response.ContentType = ScriptType + "; charset=utf-8";
+            context.Response.Headers.CacheControl = "no-store";
+            await context.Response.WriteAsync(Read(ClientScriptResource), context.RequestAborted).ConfigureAwait(false);
             return;
         }
 
@@ -151,6 +177,24 @@ internal sealed class ClientScriptMiddleware
 
         withScript = Encoding.UTF8.GetBytes(text.Insert(head, ScriptTag));
         return true;
+    }
+
+    private static string Read(string resource)
+    {
+        using var reader = new StreamReader(typeof(ClientScriptMiddleware).Assembly.GetManifestResourceStream(resource)!);
+        return reader.ReadToEnd();
+    }
+
+    private static async Task<bool> IsSignedInAsync(HttpRequest request, IAuthService authService)
+    {
+        try
+        {
+            return (await authService.Authenticate(request).ConfigureAwait(false)).User is not null;
+        }
+        catch (Exception ex) when (ex is AuthenticationException or SecurityException)
+        {
+            return false;
+        }
     }
 
     private static bool IsHtml(string? contentType)

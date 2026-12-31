@@ -109,7 +109,8 @@ test('a user may choose to see every library, while the administrator allows it'
     const names = async user => (await videos(await session(user))).map(item => item.Name).sort();
     const playlistNames = async user => Object.keys(await playlists(await session(user))).sort();
     const offered = async user => (await api(await session(user), 'GET', '/Plugins/YtdlMaterial/UserSettings')).available;
-    const webPage = async () => (await fetch(`${stack().base}/web/`)).text();
+    const webPage = async (headers = {}) => (await fetch(`${stack().base}/web/index.html`, { headers })).text();
+    const untouched = await webPage();
     const aliceId = (await video(await session('alice'), 'Alice standalone')).Id;
     const reachable = async () => {
         const bob = await session('bob');
@@ -118,13 +119,22 @@ test('a user may choose to see every library, while the administrator allows it'
 
     expect((await chooseToSeeEverything('bob', true)).status).toBe(403);
     expect(await offered('bob')).toBe(false);
-    expect(await webPage()).not.toContain('Plugins/YtdlMaterial/ClientScript');
+    expect(untouched).not.toContain('text/javascript');
 
     await settings({ AllowUserUnfilter: true });
     await sync();
     expect(await offered('bob')).toBe(true);
-    expect(await webPage()).toContain('Plugins/YtdlMaterial/ClientScript');
-    expect((await raw(await session('bob'), 'GET', '/Plugins/YtdlMaterial/ClientScript')).status).toBe(200);
+
+    // Everyone gets the page with the loader, which names nothing; only a login gets the script.
+    const page = await webPage();
+    expect(page).toContain('text/javascript');
+    const end = untouched.indexOf('</head>');
+    expect(page.slice(0, end) + page.slice(end + page.length - untouched.length)).toBe(untouched);
+    expect(page).not.toMatch(/ytdl/i);
+    const accept = { Accept: 'text/javascript' };
+    expect(await webPage(accept)).toBe(page);
+    expect(await webPage({ ...accept, Authorization: `MediaBrowser Token="${'0'.repeat(32)}"` })).toBe(page);
+    expect(await webPage({ ...accept, Authorization: `MediaBrowser Token="${(await session('bob')).token}"` })).toContain('Plugins/YtdlMaterial/UserSettings');
     await settlesTo(() => names('bob'), BOB);
 
     // Videos follow at once; playlists with the synchronization the choice queues.

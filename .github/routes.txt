@@ -4,7 +4,6 @@
 #
 # anyone: no sign-in. user: any signed-in user. admin: administrators only.
 
-anyone  GET      /Plugins/YtdlMaterial/ClientScript
 admin   GET      /Plugins/YtdlMaterial/Status
 anyone  GET      /Plugins/YtdlMaterial/Stream/{uid}
 anyone  HEAD     /Plugins/YtdlMaterial/Stream/{uid}

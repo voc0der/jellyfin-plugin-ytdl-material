@@ -249,9 +249,13 @@ had before.
 
 jellyfin-web has no way for a server plugin to add to its pages, so the plugin adds its script
 where jellyfin-web is served: while users may unfilter content, the page Jellyfin answers `/web/`
-and `/web/index.html` with gets one `<script>` tag for `/Plugins/YtdlMaterial/ClientScript`,
-added by a middleware in front of Jellyfin's pipeline. The page is asked of Jellyfin uncompressed
-and never as a 304, so there is something to add to and a browser's older copy is not kept.
+and `/web/index.html` with gets one inline script, added by a middleware in front of Jellyfin's
+pipeline. Anyone can read that page, so the inline script (`Web/pageLoader.js`) does not say that the
+plugin is installed. It waits until someone is signed in and asks for `index.html` again, with their
+login and `Accept: text/javascript`. The middleware answers that with the plugin's script
+(`Web/userSettings.js`) when the login is a valid user's, and with the page otherwise. The page is
+asked of Jellyfin uncompressed and never as a 304, so there is something to add to and a browser's
+older copy is not kept.
 Otherwise jellyfin-web is served exactly as it is, and nothing on disk changes, so removing the
 plugin removes the script. The script asks `/Plugins/YtdlMaterial/UserSettings` whether the
 signed-in user may choose, and where; it offers the choice only on that user's own Home settings.
