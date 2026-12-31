@@ -128,7 +128,8 @@ test('a user may choose to see every library, while the administrator allows it'
     // Everyone gets the page with the loader, which names nothing; only a login gets the script.
     const page = await webPage();
     expect(page).toContain('text/javascript');
-    expect(page.replace(/<script>[^]*?<\/script>/, '')).toBe(untouched);
+    const end = untouched.indexOf('</head>');
+    expect(page.slice(0, end) + page.slice(end + page.length - untouched.length)).toBe(untouched);
     expect(page).not.toMatch(/ytdl/i);
     const accept = { Accept: 'text/javascript' };
     expect(await webPage(accept)).toBe(page);
